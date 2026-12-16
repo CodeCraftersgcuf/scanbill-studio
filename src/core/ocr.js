@@ -4,7 +4,6 @@ import { promisify } from "node:util";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import pdfParse from "pdf-parse/lib/pdf-parse.js";
 
 const run = promisify(execFile);
 
@@ -20,9 +19,8 @@ async function ocrImage(path) {
 export async function extractText(path, mimeType) {
   if (mimeType === "image/jpeg" || mimeType === "image/png") return ocrImage(path);
   if (mimeType !== "application/pdf") throw new Error("Only PDF, JPG and PNG documents are supported");
-  const pdfBytes = await readFile(path);
-  const parsed = await pdfParse(pdfBytes);
-  if (parsed.text.trim().length > 24) return parsed.text.trim();
+  const { stdout } = await run("pdftotext", ["-layout", path, "-"], { timeout: 90_000, maxBuffer: 8 * 1024 * 1024 });
+  if (stdout.trim().length > 24) return stdout.trim();
   const dir = await mkdtemp(join(tmpdir(), "scanbill-ocr-"));
   try {
     const prefix = join(dir, "page");
