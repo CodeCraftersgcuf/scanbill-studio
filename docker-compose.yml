@@ -36,6 +36,8 @@ services:
       INITIAL_SETUP_TOKEN: ${SERVICE_PASSWORD_64_SCANBILLSETUP}
       UPLOAD_DIR: /app/uploads
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
+    ports:
+      - "127.0.0.1:18373:3000"
     expose:
       - "3000"
     volumes:
