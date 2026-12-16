@@ -454,7 +454,11 @@ app.get("/api/returns", requireAuth, asyncRoute(async (req, res) => {
 async function createInvoice({ actor, shopId, customShop, lines, taxPercent, discountAmount, orderId, notes, idempotencyKey }) {
   const key = idempotencyKey || randomKey();
   const previous = await prisma.invoice.findUnique({ where: { idempotencyKey: key }, include: { items: { include: { product: { include: { brand: true } } } }, shop: true } });
-  if (previous) return previous;
+  if (previous) {
+    if (previous.createdById !== actor.id || (shopId && previous.shopId !== shopId)) throw httpError(409, "Idempotency key is already in use");
+    await assertShopAccess(actor, previous.shopId);
+    return previous;
+  }
   return prisma.$transaction(async (tx) => {
     let shop;
     if (shopId) {
