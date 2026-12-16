@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-scanbill}
       POSTGRES_USER: ${POSTGRES_USER:-scanbill}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in Coolify}
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_SCANBILLDB}
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - scanbill_pgdata:/var/lib/postgresql/data
@@ -27,12 +27,13 @@ services:
       scanbill-postgres:
         condition: service_healthy
     environment:
+      SERVICE_URL_SCANBILL_APP_3000: /
       NODE_ENV: production
       PORT: 3000
-      APP_ORIGIN: ${APP_ORIGIN:?Set the public HTTPS application origin}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-scanbill}:${POSTGRES_PASSWORD}@scanbill-postgres:5432/${POSTGRES_DB:-scanbill}?schema=public
-      SESSION_SECRET: ${SESSION_SECRET:?Set a unique 32+ character session secret}
-      INITIAL_SETUP_TOKEN: ${INITIAL_SETUP_TOKEN:?Set a one-time owner setup token}
+      APP_ORIGIN: https://${SERVICE_FQDN_SCANBILL_APP_3000}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-scanbill}:${SERVICE_PASSWORD_64_SCANBILLDB}@scanbill-postgres:5432/${POSTGRES_DB:-scanbill}?schema=public
+      SESSION_SECRET: ${SERVICE_PASSWORD_64_SCANBILLSESSION}
+      INITIAL_SETUP_TOKEN: ${SERVICE_PASSWORD_64_SCANBILLSETUP}
       UPLOAD_DIR: /app/uploads
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
     expose:
@@ -61,8 +62,8 @@ services:
       PGPORT: 5432
       PGDATABASE: ${POSTGRES_DB:-scanbill}
       PGUSER: ${POSTGRES_USER:-scanbill}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in Coolify}
-      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set an independent backup encryption key}
+      PGPASSWORD: ${SERVICE_PASSWORD_64_SCANBILLDB}
+      BACKUP_ENCRYPTION_KEY: ${SERVICE_PASSWORD_64_SCANBILLBACKUP}
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
     volumes:
