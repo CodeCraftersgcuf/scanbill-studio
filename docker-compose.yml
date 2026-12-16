@@ -30,7 +30,7 @@ services:
       SERVICE_URL_SCANBILL_APP_3000: /
       NODE_ENV: production
       PORT: 3000
-      APP_ORIGIN: https://${SERVICE_FQDN_SCANBILL_APP_3000}
+      APP_ORIGIN: ${APP_ORIGIN:?Set public HTTPS origin in Coolify}
       DATABASE_URL: postgresql://${POSTGRES_USER:-scanbill}:${SERVICE_PASSWORD_64_SCANBILLDB}@scanbill-postgres:5432/${POSTGRES_DB:-scanbill}?schema=public
       SESSION_SECRET: ${SERVICE_PASSWORD_64_SCANBILLSESSION}
       INITIAL_SETUP_TOKEN: ${SERVICE_PASSWORD_64_SCANBILLSETUP}
