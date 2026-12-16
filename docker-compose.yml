@@ -1,0 +1,80 @@
+services:
+  scanbill-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-scanbill}
+      POSTGRES_USER: ${POSTGRES_USER:-scanbill}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in Coolify}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - scanbill_pgdata:/var/lib/postgresql/data
+    networks: [scanbill-private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    security_opt: ["no-new-privileges:true"]
+
+  scanbill-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      scanbill-postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_ORIGIN: ${APP_ORIGIN:?Set the public HTTPS application origin}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-scanbill}:${POSTGRES_PASSWORD}@scanbill-postgres:5432/${POSTGRES_DB:-scanbill}?schema=public
+      SESSION_SECRET: ${SESSION_SECRET:?Set a unique 32+ character session secret}
+      INITIAL_SETUP_TOKEN: ${INITIAL_SETUP_TOKEN:?Set a one-time owner setup token}
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-20}
+    expose:
+      - "3000"
+    volumes:
+      - scanbill_uploads:/app/uploads
+    networks: [scanbill-private]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    security_opt: ["no-new-privileges:true"]
+
+  scanbill-backup:
+    build:
+      context: .
+      dockerfile: Dockerfile.backup
+    restart: unless-stopped
+    depends_on:
+      scanbill-postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: scanbill-postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-scanbill}
+      PGUSER: ${POSTGRES_USER:-scanbill}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set a unique POSTGRES_PASSWORD in Coolify}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set an independent backup encryption key}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - scanbill_backups:/backups
+    networks: [scanbill-private]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  scanbill-private:
+    driver: bridge
+
+volumes:
+  scanbill_pgdata:
+  scanbill_uploads:
+  scanbill_backups:
