@@ -1,0 +1,6 @@
+FROM postgres:16-alpine
+RUN apk add --no-cache openssl coreutils && mkdir -p /backups && chown postgres:postgres /backups
+COPY scripts/backup-loop.sh /usr/local/bin/backup-loop.sh
+RUN chmod 0555 /usr/local/bin/backup-loop.sh
+USER postgres
+ENTRYPOINT ["/usr/local/bin/backup-loop.sh"]
