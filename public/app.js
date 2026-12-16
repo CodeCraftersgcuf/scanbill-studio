@@ -1,0 +1,347 @@
+const appRoot = document.getElementById("app");
+const state = { user: null, csrf: "", page: "dashboard", lines: [], billShopId: "", imports: [] };
+const nav = [
+  ["dashboard", "⌂", "Overview", "All"], ["shops", "▦", "Shops", "All"], ["staff", "♙", "Staff", "Manage"],
+  ["products", "◈", "Rate book", "Manage"], ["bill", "＋", "Create bill", "Work"], ["scan", "▤", "Scan & bill", "Work"],
+  ["orders", "☷", "Orders", "Work"], ["returns", "↩", "Returns", "Work"], ["collections", "◉", "Collections", "Work"], ["history", "▱", "Bill history", "Work"],
+  ["reports", "▥", "Reports", "Insights"], ["audit", "◷", "Audit log", "Insights"],
+];
+const money = (value) => `Rs ${Number(value || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+const dateText = (value) => value ? new Date(value).toLocaleDateString("en-PK", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+const dateInput = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+function toast(message, error = false) { const box = document.createElement("div"); box.className = `toast${error ? " error" : ""}`; box.textContent = message; document.body.append(box); setTimeout(() => box.remove(), 3400); }
+async function getCsrf() { const response = await fetch("/api/csrf", { credentials: "same-origin" }); const data = await response.json(); state.csrf = data.token; return state.csrf; }
+async function api(url, options = {}) {
+  const method = String(options.method || "GET").toUpperCase();
+  const headers = new Headers(options.headers || {});
+  let body = options.body;
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    if (!state.csrf) await getCsrf();
+    headers.set("x-csrf-token", state.csrf);
+  }
+  if (body && !(body instanceof FormData) && typeof body !== "string") { headers.set("Content-Type", "application/json"); body = JSON.stringify(body); }
+  const response = await fetch(url, { ...options, method, body, headers, credentials: "same-origin" });
+  if (response.status === 204) return null;
+  const isJson = response.headers.get("content-type")?.includes("application/json");
+  const data = isJson ? await response.json() : await response.text();
+  if (!response.ok) throw new Error(data?.error || `Request failed (${response.status})`);
+  if (data?.csrfToken) state.csrf = data.csrfToken;
+  return data;
+}
+const isManager = () => ["owner", "admin"].includes(state.user?.role);
+const canCollect = () => ["owner", "admin", "cashier"].includes(state.user?.role);
+const input = (label, name, type = "text", value = "", extra = "") => `<div class="field"><label for="${esc(name)}">${esc(label)}</label><input id="${esc(name)}" name="${esc(name)}" type="${esc(type)}" value="${esc(value)}" ${extra}></div>`;
+const select = (label, name, options, required = false) => `<div class="field"><label for="${esc(name)}">${esc(label)}</label><select id="${esc(name)}" name="${esc(name)}" ${required ? "required" : ""}>${options}</select></div>`;
+function pageHead(title, description, right = "") { return `<header class="page-head"><div><div class="eyebrow">ScanBill Studio</div><h1>${esc(title)}</h1><p>${esc(description)}</p></div>${right}</header>`; }
+function panel(title, content, subtitle = "") { return `<section class="panel"><div class="panel-head"><div><h2>${esc(title)}</h2>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div></div>${content}</section>`; }
+function statusBadge(value) { return `<span class="status ${esc(String(value).toLowerCase())}">${esc(String(value).replaceAll("_", " "))}</span>`; }
+function table(headers, rows, empty = "Nothing here yet.") { return `<div class="scroll-table"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td class="empty" colspan="${headers.length}">${esc(empty)}</td></tr>`}</tbody></table></div>`; }
+
+function renderLogin(setup = false) {
+  appRoot.innerHTML = `<div class="login-wrap"><section class="login-story"><div><span class="brand-mark">S</span><h1>Orders, bills and collections in one clear view.</h1><p>Scan documents, manage rates, track shop balances and review every collection with a complete audit trail.</p></div><div class="foot">Private distributor workspace · Pakistan Rupees</div></section><section class="login-card-wrap"><div class="card"><div class="eyebrow">Welcome</div><h2>${setup ? "Set up your owner account" : "Sign in to ScanBill"}</h2><p class="subtle">${setup ? "This one-time form creates the first administrator. Keep your setup token private." : "Your business workspace is private. Sign in with your staff account."}</p><form id="auth-form">${setup ? `${input("Full name", "name", "text", "", "required autocomplete=\"name\"")}${input("Email", "email", "email", "", "required autocomplete=\"email\"")}${input("Password (12+ characters)", "password", "password", "", "required minlength=\"12\" autocomplete=\"new-password\"")}${input("One-time setup token", "setupToken", "password", "", "required minlength=\"24\"")}` : `${input("Email", "email", "email", "", "required autocomplete=\"username\"")}${input("Password", "password", "password", "", "required autocomplete=\"current-password\"")}`}<div id="auth-error" class="notice error hidden"></div><button class="btn" type="submit">${setup ? "Create owner account" : "Sign in"}</button></form></div></section></div>`;
+  document.getElementById("auth-form").addEventListener("submit", async (event) => {
+    event.preventDefault(); const form = new FormData(event.currentTarget); const payload = Object.fromEntries(form.entries());
+    try { await getCsrf(); const data = await api(setup ? "/api/setup/owner" : "/api/login", { method: "POST", body: payload }); state.user = data.user; await renderShell(); }
+    catch (error) { const el = document.getElementById("auth-error"); el.textContent = error.message; el.classList.remove("hidden"); }
+  });
+}
+
+async function renderShell() {
+  appRoot.innerHTML = `<header class="topbar"><div class="wordmark"><span class="brand-mark">S</span> ScanBill Studio</div><div class="user-area"><button class="btn secondary small mobile-menu" id="mobile-menu">☰</button><div><span class="user-name">${esc(state.user.name)}</span><span class="role">${esc(state.user.role.replaceAll("_", " "))}</span></div><button class="btn secondary small" id="my-profile">My profile</button><button class="btn secondary small" id="logout">Sign out</button></div></header><div class="layout"><aside class="sidebar" id="sidebar"></aside><main class="main" id="main"></main></div>`;
+  const sidebar = document.getElementById("sidebar"); let group = "";
+  sidebar.innerHTML = nav.filter(([page]) => page !== "audit" || isManager()).map(([page, icon, label, section]) => {
+    if (group !== section) { group = section; return `<div class="nav-title">${esc(section)}</div><button class="nav-btn${state.page === page ? " active" : ""}" data-page="${page}"><span class="nav-icon">${icon}</span>${esc(label)}</button>`; }
+    return `<button class="nav-btn${state.page === page ? " active" : ""}" data-page="${page}"><span class="nav-icon">${icon}</span>${esc(label)}</button>`;
+  }).join("");
+  sidebar.querySelectorAll("[data-page]").forEach((button) => button.addEventListener("click", () => { state.page = button.dataset.page; renderShell(); }));
+  document.getElementById("my-profile").addEventListener("click", () => { state.profileId = state.user.id; state.page = "profile"; renderShell(); });
+  document.getElementById("logout").addEventListener("click", async () => { try { await api("/api/logout", { method: "POST" }); } catch {} state.user = null; state.csrf = ""; renderLogin(); });
+  document.getElementById("mobile-menu").addEventListener("click", () => sidebar.classList.toggle("open"));
+  await renderPage();
+}
+
+async function renderPage() {
+  const main = document.getElementById("main");
+  try {
+    const pages = { dashboard: showDashboard, shops: showShops, staff: showStaff, products: showProducts, bill: showBill, scan: showScan, orders: showOrders, returns: showReturns, collections: showCollections, history: showHistory, reports: showReports, audit: showAudit, profile: showProfile };
+    await (pages[state.page] || showDashboard)(main);
+  } catch (error) { main.innerHTML = `${pageHead("Something went wrong", "The page could not be loaded.")}<div class="notice error">${esc(error.message)}</div>`; }
+}
+
+async function showDashboard(main) {
+  const to = state.dashboardRange?.to || dateInput(); const from = state.dashboardRange?.from || dateInput(new Date(Date.now() - 6 * 86400000));
+  const query = new URLSearchParams({ from, to });
+  const [data, performance] = await Promise.all([api(`/api/dashboard?${query}`), isManager() ? api(`/api/dashboard/performance?${query}`) : Promise.resolve(null)]);
+  const right = `<div class="toolbar"><input id="dash-from" type="date" value="${from}"><input id="dash-to" type="date" value="${to}"><button class="btn secondary small" id="dash-refresh">Update</button></div>`;
+  const performancePanels = performance ? `<div style="height:16px"></div><div class="grid two-col">${panel("DSR and order booker performance", table(["Role", "Staff member", "Invoices", "Sales"], performance.staff.map((row) => `<tr><td>${esc(row.role)}</td><td>${esc(row.name)}</td><td>${row.invoices}</td><td>${money(row.sales)}</td></tr>`)))}${panel("Brand sales", table(["Brand", "Sales"], performance.brands.map((row) => `<tr><td>${esc(row.brand)}</td><td>${money(row.sales)}</td></tr>`)))}${panel("Shop outstanding balances", table(["Shop", "Outstanding"], performance.shops.map((row) => `<tr><td>${esc(row.name)}</td><td>${money(row.outstanding)}</td></tr>`)))}</div>` : "";
+  main.innerHTML = `${pageHead("Distributor overview", "A live view of posted sales, orders, collections and balances.", right)}<div class="grid kpi-grid">${[
+    ["Net sales", money(data.totalSales), `${data.invoiceCount} posted invoices`], ["Orders booked", money(data.bookedOrderValue), `${Object.values(data.orders).reduce((n, x) => n + x.count, 0)} orders`],
+    ["Verified collections", money(data.cashAndOnlineCollected), "Cleared cash and online payments"], ["Outstanding", money(data.totalOutstanding), `${data.shopCount} active shops`],
+  ].map(([label, value, foot]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value mono">${esc(value)}</div><div class="kpi-foot">${esc(foot)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Order status", `<div class="pill-row">${Object.entries(data.orders).map(([key, value]) => `<span class="pill">${esc(key)} · ${value.count} · ${money(value.bookedValue)}</span>`).join("") || "No orders in this date range."}</div>`, "Booked order value is separate from invoiced sales.")}${panel("Payments to review", `<div class="kpi-value">${data.unverifiedPayments.count}</div><p class="subtle">${money(data.unverifiedPayments.amount)} pending or under review. These do not reduce shop balances until cleared.</p><button class="btn secondary small" data-goto="collections">Review collections</button>`)}</div>${performancePanels}<div style="height:16px"></div>${panel("Quick actions", `<div class="actions"><button class="btn" data-goto="bill">Create a bill</button><button class="btn secondary" data-goto="scan">Import a document</button><button class="btn secondary" data-goto="collections">Record collection</button></div>`)}`;
+  document.getElementById("dash-refresh").onclick = () => { const start = document.getElementById("dash-from").value; const end = document.getElementById("dash-to").value; state.dashboardRange = { from: start, to: end }; renderShell(); };
+  main.querySelectorAll("[data-goto]").forEach((button) => button.addEventListener("click", () => { state.page = button.dataset.goto; renderShell(); }));
+}
+
+async function showShops(main) {
+  const data = await api("/api/shops?includeInactive=true");
+  let staff = { users: [] };
+  if (isManager()) staff = await api("/api/users");
+  const dsrs = staff.users.filter((user) => user.role === "dsr");
+  const bookers = staff.users.filter((user) => user.role === "order_booker");
+  const assigneeOptions = (rows, selected = "") => `<option value="">Unassigned</option>${rows.map((user) => `<option value="${esc(user.id)}" ${user.id === selected ? "selected" : ""}>${esc(user.name)}</option>`).join("")}`;
+  const rows = data.shops.map((shop) => `<tr><td><strong>${esc(shop.name)}</strong><div class="muted">${esc(shop.phone || "No phone")}</div></td><td>${esc(shop.assignedDsr?.name || "—")}</td><td>${esc(shop.orderBooker?.name || "—")}</td><td>${money(shop.creditLimit)}</td><td><strong>${money(shop.currentOutstanding)}</strong></td><td>${shop.active ? "Active" : "Inactive"}</td><td><div class="actions"><button class="btn secondary small" data-ledger="${esc(shop.id)}">Ledger</button>${isManager() ? `<button class="btn secondary small" data-edit-shop="${esc(shop.id)}">Edit</button>` : ""}<button class="btn secondary small" data-schemes="${esc(shop.id)}">Schemes</button></div></td></tr>`);
+  const form = `<form id="shop-form" class="form-grid">${input("Shop name", "name", "text", "", "required")}${input("Owner / contact", "ownerName")}${input("Phone", "phone", "tel")}${input("Territory", "territory")}${input("Credit limit (Rs)", "creditLimit", "number", "0", "min=\"0\" step=\"0.01\"")}${input("Opening balance (Rs)", "openingBalance", "number", "0", "step=\"0.01\"")}${input("Address", "address")}${isManager() ? `<div class="field"><label>Assigned DSR</label><select name="assignedDsrId">${assigneeOptions(dsrs)}</select></div><div class="field"><label>Order Booker</label><select name="orderBookerId">${assigneeOptions(bookers)}</select></div>` : ""}<div class="span-2"><button class="btn" type="submit">Add shop</button></div></form>`;
+  main.innerHTML = `${pageHead("Shops & credit", "Assignments, credit limits and balances from posted ledger entries.")}<div class="grid two-col">${panel("Shop directory", table(["Shop", "DSR", "Order Booker", "Credit limit", "Outstanding", "Status", ""], rows), "Pending payment proofs do not affect the outstanding balance.")}${panel("Add a shop", form)}</div><div id="shop-ledger"></div>`;
+  document.getElementById("shop-form").onsubmit = async (event) => { event.preventDefault(); try { const body = Object.fromEntries(new FormData(event.currentTarget)); await api("/api/shops", { method: "POST", body }); toast("Shop created"); renderPage(); } catch (e) { toast(e.message, true); } };
+  const target = document.getElementById("shop-ledger");
+  main.querySelectorAll("[data-ledger]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      const detail = await api(`/api/shops/${button.dataset.ledger}`);
+      const history = table(["Date", "Description", "Debit", "Credit"], detail.ledger.map((row) => `<tr><td>${dateText(row.occurredAt)}</td><td>${esc(row.description)}</td><td>${money(row.debit)}</td><td>${money(row.credit)}</td></tr>`));
+      const content = `<div class="pill-row"><span class="pill">Purchases ${money(detail.totals.purchases)}</span><span class="pill">Approved returns ${money(detail.totals.returns)}</span><span class="pill">Verified payments ${money(detail.totals.verifiedPayments)}</span></div><div style="height:12px"></div>${history}`;
+      target.innerHTML = panel(`${esc(detail.shop.name)} · ${money(detail.currentOutstanding)} outstanding`, content);
+    } catch (e) { toast(e.message, true); }
+  }));
+  main.querySelectorAll("[data-edit-shop]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      const detail = await api(`/api/shops/${button.dataset.editShop}`); const shop = detail.shop;
+      const editForm = `<form id="edit-shop-form" class="form-grid">${input("Shop name", "name", "text", shop.name)}${input("Owner / contact", "ownerName", "text", shop.ownerName || "")}${input("Phone", "phone", "tel", shop.phone || "")}${input("Territory", "territory", "text", shop.territory || "")}${input("Credit limit (Rs)", "creditLimit", "number", shop.creditLimit, "min=\"0\" step=\"0.01\"")}${input("Address", "address", "text", shop.address || "")}<div class="field"><label>Assigned DSR</label><select name="assignedDsrId">${assigneeOptions(dsrs, shop.assignedDsrId)}</select></div><div class="field"><label>Order Booker</label><select name="orderBookerId">${assigneeOptions(bookers, shop.orderBookerId)}</select></div><label class="checkbox-row span-2"><input type="checkbox" name="active" ${shop.active ? "checked" : ""}> Active shop</label><div class="span-2"><button class="btn">Save shop</button></div></form>`;
+      target.innerHTML = panel(`Edit ${esc(shop.name)}`, editForm);
+      document.getElementById("edit-shop-form").onsubmit = async (event) => {
+        event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget)); values.active = event.currentTarget.elements.active.checked;
+        try { await api(`/api/shops/${shop.id}`, { method: "PATCH", body: values }); toast("Shop updated"); renderPage(); } catch (e) { toast(e.message, true); }
+      };
+    } catch (e) { toast(e.message, true); }
+  }));
+  main.querySelectorAll("[data-schemes]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      const result = await api(`/api/schemes?shopId=${encodeURIComponent(button.dataset.schemes)}`);
+      const controls = result.schemes.map((scheme) => `<label class="checkbox-row"><input type="checkbox" data-scheme-id="${esc(scheme.id)}" ${scheme.enabledForShop ? "checked" : ""}> ${esc(scheme.name)}</label>`).join("");
+      target.innerHTML = panel("Shop scheme settings", controls || "No active schemes have been configured.");
+      target.querySelectorAll("[data-scheme-id]").forEach((toggle) => toggle.addEventListener("change", async () => {
+        try { await api(`/api/shops/${button.dataset.schemes}/schemes/${toggle.dataset.schemeId}`, { method: "PUT", body: { enabled: toggle.checked } }); toast("Shop scheme setting saved"); }
+        catch (e) { toggle.checked = !toggle.checked; toast(e.message, true); }
+      }));
+    } catch (e) { toast(e.message, true); }
+  }));
+}
+
+async function showStaff(main) {
+  if (!isManager()) throw new Error("Only an owner or administrator can manage staff.");
+  const data = await api("/api/users");
+  const rows = data.users.map((user) => `<tr><td><strong>${esc(user.name)}</strong><div class="muted">${esc(user.email)}</div></td><td>${esc(user.employeeCode || "—")}</td><td>${esc(user.phone || "—")}</td><td>${esc(user.role.replaceAll("_", " "))}<div class="muted">${esc(user.dsrProfile?.territory || user.orderBooker?.territory || "")}</div></td><td>${user.active ? "Active" : "Inactive"}</td><td><div class="actions"><button class="btn secondary small" data-profile="${esc(user.id)}">Profile</button><button class="btn secondary small" data-toggle-user="${esc(user.id)}" data-active="${user.active}">${user.active ? "Deactivate" : "Activate"}</button></div></td></tr>`);
+  const roleOptions = `<option value="dsr">DSR / Sales representative</option><option value="order_booker">Order Booker</option><option value="cashier">Cashier / collection operator</option><option value="admin">Administrator</option>`;
+  main.innerHTML = `${pageHead("Staff profiles", "Manage staff access, territories and employee codes.")}${panel("Team members", table(["Staff member", "Code", "Phone", "Role", "Status", ""], rows))}<div style="height:16px"></div>${panel("Create staff account", `<form id="staff-form" class="form-grid">${input("Full name", "name", "text", "", "required")}${input("Email", "email", "email", "", "required")}${input("Phone", "phone", "tel")}${input("Employee code", "employeeCode")}${select("Role", "role", roleOptions, true)}${input("Territory (DSR / booker)", "territory")}${input("Initial password (12+ characters)", "password", "password", "", "required minlength=\"12\"")}<div class="span-2"><button class="btn" type="submit">Create account</button></div></form>`)}`;
+  document.getElementById("staff-form").onsubmit = async (event) => { event.preventDefault(); try { const body = Object.fromEntries(new FormData(event.currentTarget)); await api("/api/users", { method: "POST", body }); toast("Staff account created"); renderPage(); } catch (e) { toast(e.message, true); } };
+  main.querySelectorAll("[data-toggle-user]").forEach((button) => button.addEventListener("click", async () => { const active = button.dataset.active !== "true"; try { await api(`/api/users/${button.dataset.toggleUser}`, { method: "PATCH", body: { active } }); toast(active ? "Account activated" : "Account deactivated"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-profile]").forEach((button) => button.addEventListener("click", () => { state.profileId = button.dataset.profile; state.page = "profile"; renderShell(); }));
+}
+
+async function showProducts(main) {
+  const [{ products }, { schemes }] = await Promise.all([api("/api/products"), api("/api/schemes")]);
+  const rows = products.map((product) => `<tr><td><strong>${esc(product.brand.name)}</strong></td><td>${esc(product.name)}</td><td>${esc(product.sku)}</td><td>${product.piecesPerCarton}</td><td>${money(product.rates[0]?.pieceRate)}</td><td>${money(product.rates[0]?.cartonRate)}</td><td>${dateText(product.rates[0]?.effectiveAt)}</td><td>${product.active ? "Active" : "Inactive"}</td><td>${isManager() ? `<button class="btn secondary small" data-rate-edit="${esc(product.id)}" data-piece-rate="${esc(product.rates[0]?.pieceRate || 0)}" data-carton-rate="${esc(product.rates[0]?.cartonRate || 0)}">Update rates</button>` : ""}</td></tr>`);
+  const schemeRows = schemes.map((scheme) => `<tr><td>${esc(scheme.name)}</td><td>${scheme.products.map((row) => `${esc(row.product.name)} · ${row.freePieces} free · ${row.discountPercent}%`).join("; ")}</td><td>${scheme.active ? "Active" : "Inactive"}</td></tr>`);
+  const form = `<form id="product-form" class="form-grid">${input("Brand", "brand", "text", "", "required")}${input("Product name", "name", "text", "", "required")}${input("SKU", "sku", "text", "", "required")}${input("Pieces per carton", "piecesPerCarton", "number", "1", "min=\"1\" required")}${input("Piece rate (Rs)", "pieceRate", "number", "0", "min=\"0\" step=\"0.0001\" required")}${input("Carton rate (Rs)", "cartonRate", "number", "0", "min=\"0\" step=\"0.01\"")}${input("Rate effective date", "effectiveAt", "date", dateInput())}<div class="span-2"><button class="btn" type="submit">Add to rate book</button></div></form>`;
+  const schemeForm = `<form id="scheme-form" class="form-grid">${input("Scheme name", "name", "text", "", "required")}${select("Product", "productId", `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`, true)}${input("Free pieces per billed line", "freePieces", "number", "0", "min=\"0\" step=\"1\"")}${input("Optional discount %", "discountPercent", "number", "0", "min=\"0\" max=\"100\" step=\"0.001\"")}<div class="span-2"><button class="btn secondary">Create optional scheme</button></div></form>`;
+  main.innerHTML = `${pageHead("Product rate book", "Brand catalogue with effective, historical carton and piece rates.")}${panel("Current catalogue", table(["Brand", "Product", "SKU", "Pcs / carton", "Piece rate", "Carton rate", "Effective", "Status", ""], rows))}<div style="height:16px"></div>${isManager() ? panel("Add product and starting rate", form) : ""}<div style="height:16px"></div>${panel("Optional schemes", table(["Scheme", "Product rule", "Status"], schemeRows, "No schemes yet."))}${isManager() ? `<div style="height:16px"></div>${panel("Create a scheme rule", schemeForm, "Schemes are off by default. Enable a scheme for a shop and select it on each bill.")}` : ""}`;
+  const productForm = document.getElementById("product-form");
+  if (productForm) productForm.onsubmit = async (event) => { event.preventDefault(); const body = Object.fromEntries(new FormData(event.currentTarget)); body.piecesPerCarton = Number(body.piecesPerCarton); try { await api("/api/products", { method: "POST", body }); toast("Product and rate added"); renderPage(); } catch (e) { toast(e.message, true); } };
+  main.querySelectorAll("[data-rate-edit]").forEach((button) => button.addEventListener("click", async () => { const pieceRate = prompt("New piece rate (Rs)", button.dataset.pieceRate); if (pieceRate === null) return; const cartonRate = prompt("New carton rate (Rs)", button.dataset.cartonRate); if (cartonRate === null) return; const effectiveAt = prompt("Effective date (YYYY-MM-DD)", dateInput()); if (effectiveAt === null) return; try { await api(`/api/products/${button.dataset.rateEdit}`, { method: "PATCH", body: { pieceRate, cartonRate, effectiveAt } }); toast("Rate updated; posted invoices keep their saved prices"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  const schemeFormEl = document.getElementById("scheme-form");
+  if (schemeFormEl) schemeFormEl.onsubmit = async (event) => { event.preventDefault(); const body = Object.fromEntries(new FormData(event.currentTarget)); try { await api("/api/schemes", { method: "POST", body: { name: body.name, productRules: [{ productId: body.productId, freePieces: Number(body.freePieces || 0), discountPercent: body.discountPercent || "0" }] } }); toast("Scheme created; assign it to shops to make it available"); renderPage(); } catch (e) { toast(e.message, true); } };
+}
+async function showBill(main) {
+  const [{ shops }, { products }] = await Promise.all([api("/api/shops"), api("/api/products")]);
+  state.lines = state.lines.length ? state.lines : [{ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0", schemeEnabled: false }];
+  const shopOptions = `<option value="">Choose shop…</option>${shops.map((s) => `<option value="${esc(s.id)}" ${state.preloadShopId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}`;
+  const taxRate = () => Number(document.getElementById("taxPercent")?.value || 0);
+  const lineRows = () => state.lines.map((line, index) => {
+    const product = products.find((p) => p.id === line.productId);
+    const quantity = Number(line.quantity || 0);
+    const gross = quantity * Number(line.unitRate || 0);
+    const lineTax = Math.round(gross * taxRate()) / 100;
+    const schemeId = document.getElementById("bill-scheme")?.value;
+    const schemeEnabled = document.getElementById("use-schemes")?.checked && Boolean(schemeId);
+    const schemeRule = schemeEnabled ? state.shopSchemes?.find((scheme) => scheme.id === schemeId)?.products.find((entry) => entry.productId === line.productId) : null;
+    const schemeDiscount = schemeRule ? Math.round(gross * Number(schemeRule.discountPercent)) / 100 : 0;
+    const schemeBenefit = schemeRule ? `${schemeRule.freePieces} free · ${money(schemeDiscount)} discount` : schemeEnabled ? "Not applicable" : "None";
+    return `<div class="line-editor" data-line="${index}"><div class="field"><label>Product</label><select data-line-field="productId"><option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}" ${line.productId === p.id ? "selected" : ""}>${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}</select></div><div class="field"><label>Cartons</label><input type="number" min="0" step="1" data-line-field="cartons" value="${esc(line.cartons ?? 0)}"></div><div class="field"><label>Loose pieces</label><input type="number" min="0" step="1" data-line-field="pieces" value="${esc(line.pieces ?? 1)}"></div><div class="field"><label>Qty (pieces)</label><input readonly value="${quantity}" title="${product ? `${quantity} pieces; ${product.piecesPerCarton} pieces per carton` : "Choose a product"}"></div><div class="field"><label>Rate (Rs / pc)</label><input type="number" min="0" step="0.0001" data-line-field="unitRate" value="${esc(line.unitRate)}"></div><div class="field"><label>Gross Amount</label><input readonly value="${money(gross)}"></div><div class="field"><label>Tax %</label><input readonly value="${taxRate().toFixed(3)}%"></div><div class="field"><label>Tax Amount</label><input readonly value="${money(lineTax)}"></div><div class="field"><label>Scheme benefit</label><div class="pill">${esc(schemeBenefit)}</div></div><div class="field"><label>Manual discount (Rs)</label><input type="number" min="0" step="0.01" data-line-field="discountAmount" value="${esc(line.discountAmount || 0)}"></div><button class="btn danger small remove-line" title="Remove line" data-index="${index}">×</button></div>`;
+  }).join("");
+  main.innerHTML = `${pageHead("Create a bill", "Select rates, apply manual cuts or optional schemes, and post a tax-inclusive invoice.")}<form id="bill-form"><div class="grid two-col"><div class="panel"><div class="panel-head"><div><h2>Bill details</h2><p>Historical invoices keep their original rates.</p></div></div>${select("Shop", "shopId", shopOptions)}<label class="checkbox-row"><input type="checkbox" id="custom-shop"> Create a new shop while billing</label><div id="custom-shop-fields" class="hidden form-grid">${input("Shop name", "customName")}${input("Contact name", "customOwner")}${input("Phone", "customPhone", "tel")}${input("Address", "customAddress")}</div><hr class="divider"><div class="panel-head"><div><h2>Products</h2><p>Tax % and Tax Amount appear directly beside Gross Amount.</p></div><button class="btn secondary small" type="button" id="add-line">+ Add line</button></div><div id="bill-lines">${lineRows()}</div><hr class="divider"><div class="form-grid">${input("Tax %", "taxPercent", "number", "0", "min=\"0\" max=\"100\" step=\"0.001\"")}${input("Bill discount (Rs)", "discountAmount", "number", "0", "min=\"0\" step=\"0.01\"")}</div><label class="checkbox-row"><input type="checkbox" id="use-schemes"> Enable an applicable customer scheme for this bill</label><div class="field"><label for="bill-scheme">Selected shop scheme</label><select id="bill-scheme" disabled><option value="">Choose a shop first</option></select></div><div class="field"><label for="bill-notes">Notes</label><input id="bill-notes" name="notes" maxlength="500"></div></div><div><div id="bill-preview"></div><div style="height:14px"></div>${panel("Posting rules", `<p class="subtle">Posting records an immutable invoice and adds its net amount to the shop ledger in one database transaction. To correct a posted bill, submit a sales return.</p><button class="btn" type="submit" style="width:100%">Post invoice</button>`)}</div></div></form>`;
+  const form = document.getElementById("bill-form"); const shopSelect = document.getElementById("shopId");
+  const refresh = () => {
+    const gross = state.lines.reduce((sum, line) => sum + Math.max(0, Number(line.quantity || 0)) * Math.max(0, Number(line.unitRate || 0)), 0);
+    const taxPercent = Number(form.elements.taxPercent.value || 0); const tax = Math.round(gross * taxPercent) / 100;
+    const selectedScheme = document.getElementById("bill-scheme").value;
+    const schemeEnabled = document.getElementById("use-schemes").checked && Boolean(selectedScheme);
+    const schemeDiscounts = state.lines.reduce((sum, line) => { const rule = schemeEnabled ? state.shopSchemes?.find((scheme) => scheme.id === selectedScheme)?.products.find((entry) => entry.productId === line.productId) : null; const grossLine = Number(line.quantity || 0) * Number(line.unitRate || 0); return sum + (rule ? Math.round(grossLine * Number(rule.discountPercent)) / 100 : 0); }, 0);
+    const discounts = state.lines.reduce((sum, line) => sum + Math.max(0, Number(line.discountAmount || 0)), 0) + schemeDiscounts + Math.max(0, Number(form.elements.discountAmount.value || 0));
+    const final = gross + tax - discounts;
+    document.getElementById("bill-preview").innerHTML = panel("Bill summary", `<div class="totals" style="width:100%"><div class="total-row"><span>Gross amount</span><strong>${money(gross)}</strong></div><div class="total-row"><span>Tax (${taxPercent.toFixed(3)}%)</span><strong>${money(tax)}</strong></div><div class="total-row"><span>Discounts</span><strong>${money(discounts)}</strong></div><div class="total-row final"><span>Final bill</span><strong>${money(final)}</strong></div></div>`);
+  };
+  const redraw = () => { document.getElementById("bill-lines").innerHTML = lineRows(); bindLines(); refresh(); };
+  const bindLines = () => document.querySelectorAll("[data-line]").forEach((row) => {
+    const index = Number(row.dataset.line);
+    row.querySelectorAll("[data-line-field]").forEach((control) => control.addEventListener("input", () => {
+      const key = control.dataset.lineField; state.lines[index][key] = ["cartons", "pieces"].includes(key) ? Number(control.value || 0) : control.value;
+      if (key === "productId") { const product = products.find((p) => p.id === control.value); state.lines[index].unitRate = product?.rates[0]?.pieceRate || "0"; state.lines[index].quantity = Number(state.lines[index].cartons || 0) * Number(product?.piecesPerCarton || 1) + Number(state.lines[index].pieces || 0); }
+      const product = products.find((p) => p.id === state.lines[index].productId);
+      state.lines[index].quantity = Number(state.lines[index].cartons || 0) * Number(product?.piecesPerCarton || 1) + Number(state.lines[index].pieces || 0);
+      redraw();
+    }));
+    row.querySelector(".remove-line").addEventListener("click", () => { state.lines.splice(index, 1); if (!state.lines.length) state.lines.push({ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0" }); redraw(); });
+  });
+  async function refreshShopSchemes() {
+    const selectEl = document.getElementById("bill-scheme");
+    if (!shopSelect.value) { state.shopSchemes = []; selectEl.innerHTML = `<option value="">Choose a shop first</option>`; selectEl.disabled = true; redraw(); return; }
+    try { const data = await api(`/api/schemes?shopId=${encodeURIComponent(shopSelect.value)}`); state.shopSchemes = data.schemes.filter((scheme) => scheme.enabledForShop); selectEl.innerHTML = `<option value="">No scheme</option>${state.shopSchemes.map((scheme) => `<option value="${esc(scheme.id)}">${esc(scheme.name)}</option>`).join("")}`; selectEl.disabled = !document.getElementById("use-schemes").checked; redraw(); }
+    catch (error) { state.shopSchemes = []; selectEl.innerHTML = `<option value="">${esc(error.message)}</option>`; selectEl.disabled = true; }
+  }
+  bindLines(); refresh();
+  document.getElementById("add-line").onclick = () => { state.lines.push({ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0" }); redraw(); };
+  document.getElementById("custom-shop").onchange = (event) => document.getElementById("custom-shop-fields").classList.toggle("hidden", !event.target.checked);
+  shopSelect.onchange = refreshShopSchemes;
+  document.getElementById("bill-scheme").onchange = redraw;
+  document.getElementById("use-schemes").onchange = (event) => { document.getElementById("bill-scheme").disabled = !event.target.checked || !shopSelect.value; redraw(); };
+  form.elements.taxPercent.oninput = () => { redraw(); refresh(); };
+  form.elements.discountAmount.oninput = refresh;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      const custom = document.getElementById("custom-shop").checked;
+      const selectedScheme = document.getElementById("bill-scheme").value;
+      const schemesOn = document.getElementById("use-schemes").checked && Boolean(selectedScheme);
+      const body = { shopId: custom ? undefined : shopSelect.value, customShop: custom ? { name: form.elements.customName.value, ownerName: form.elements.customOwner.value, phone: form.elements.customPhone.value, address: form.elements.customAddress.value } : undefined, taxPercent: form.elements.taxPercent.value || "0", discountAmount: form.elements.discountAmount.value || "0", notes: form.elements.notes.value, orderId: state.pendingOrderId || undefined, idempotencyKey: crypto.randomUUID(), lines: state.lines.map((line) => { const applies = schemesOn && state.shopSchemes?.find((scheme) => scheme.id === selectedScheme)?.products.some((entry) => entry.productId === line.productId); return { ...line, quantity: Number(line.quantity), schemeEnabled: Boolean(applies), schemeId: applies ? selectedScheme : undefined }; }) };
+      const result = await api("/api/invoices", { method: "POST", body }); state.lines = []; state.pendingOrderId = null; state.preloadShopId = null;
+      main.innerHTML = `${pageHead("Invoice posted", "Your invoice and shop ledger entry were saved together.")}<div class="panel"><div class="profile-header"><div class="avatar">✓</div><div><h2>${esc(result.invoice.invoiceNo)}</h2><p class="subtle">${esc(result.invoice.shop.name)} · ${money(result.invoice.netAmount)}</p></div></div><div class="actions" style="margin-top:20px"><a class="btn" href="/api/invoices/${encodeURIComponent(result.invoice.id)}/pdf" target="_blank" rel="noopener">Print / save PDF</a><button class="btn secondary" data-next="bill">Create another bill</button></div></div>`;
+      main.querySelector("[data-next]").onclick = () => { state.page = "bill"; renderShell(); };
+    } catch (e) { toast(e.message, true); }
+  };
+}
+async function showScan(main) {
+  const data = await api("/api/imports"); state.imports = data.imports;
+  const rows = data.imports.map((item) => `<tr><td><button class="btn secondary small" data-import="${esc(item.id)}">${esc(item.originalName)}</button></td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td><td>${item.parsedData?.extractedLineCount ?? "—"}</td></tr>`);
+  main.innerHTML = `${pageHead("Scan & bill", "Import a bill image or PDF, then verify and correct extracted data before use.")}<div class="grid two-col"><div>${panel("Upload a document", `<form id="document-form"><div class="drop-zone"><strong>Choose a PDF, JPG or PNG</strong><p>Files are stored privately. Maximum 20 MB.</p><input type="file" id="document" name="document" accept="application/pdf,image/jpeg,image/png" required></div><button class="btn" style="margin-top:12px">Upload and extract</button></form>`, "OCR runs locally with Tesseract; text PDFs are read directly first.")}${panel("Paste copied PDF text", `<form id="paste-form"><div class="field"><label for="paste-text">Copied bill text</label><textarea id="paste-text" name="text" required></textarea></div><button class="btn secondary">Parse pasted text</button></form>`)}</div><div>${panel("Recent imports", table(["Document", "Imported", "Status", "Lines"], rows, "Imported documents will appear here."))}<div id="import-editor"></div></div></div>`;
+  document.getElementById("document-form").onsubmit = async (event) => { event.preventDefault(); const data = new FormData(event.currentTarget); try { const result = await api("/api/imports", { method: "POST", body: data }); toast("Document imported for review"); state.page = "scan"; await renderPage(); await showImport(result.import.id); } catch (e) { toast(e.message, true); } };
+  document.getElementById("paste-form").onsubmit = async (event) => { event.preventDefault(); try { const result = await api("/api/imports/paste", { method: "POST", body: { text: document.getElementById("paste-text").value } }); toast("Text parsed for review"); await renderPage(); await showImport(result.import.id); } catch (e) { toast(e.message, true); } };
+  main.querySelectorAll("[data-import]").forEach((button) => button.addEventListener("click", () => showImport(button.dataset.import)));
+}
+async function showImport(id) {
+  const item = state.imports.find((x) => x.id === id); if (!item) return;
+  const editor = document.getElementById("import-editor"); if (!editor) return;
+  const shopList = await api("/api/shops");
+  const fileUrl = `/api/imports/${encodeURIComponent(id)}/file`;
+  const preview = item.mimeType === "application/pdf" ? `<iframe class="document-preview" src="${fileUrl}" title="Original bill"></iframe>` : `<img class="document-preview" src="${fileUrl}" alt="Original bill">`;
+  editor.innerHTML = `<div style="height:14px"></div>${panel("Review extracted data", `<div class="split"><div>${preview}<div class="muted">${esc(item.mimeType)} · ${Math.round(item.sizeBytes / 1024)} KB · <a href="${fileUrl}" target="_blank" rel="noopener">Open original</a></div><div class="field"><label>Extracted text</label><textarea id="import-text">${esc(item.extractedText)}</textarea></div></div><div><div class="field"><label>Editable parsed data (JSON)</label><textarea id="import-json" style="min-height:200px">${esc(JSON.stringify(item.parsedData || {}, null, 2))}</textarea></div><div class="field"><label>Associate shop</label><select id="import-shop"><option value="">No shop selected</option>${shopList.shops.map((s) => `<option value="${esc(s.id)}" ${item.shopId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div><div class="actions"><button class="btn" id="save-import">Save corrections</button><select id="import-status"><option value="review">Needs review</option><option value="ready">Ready</option><option value="used">Used</option><option value="rejected">Rejected</option></select></div></div></div>`)}`;
+  document.getElementById("save-import").onclick = async () => { try { const parsedData = JSON.parse(document.getElementById("import-json").value); await api(`/api/imports/${id}`, { method: "PATCH", body: { shopId: document.getElementById("import-shop").value || null, extractedText: document.getElementById("import-text").value, parsedData, status: document.getElementById("import-status").value } }); toast("Corrections saved"); } catch (e) { toast(e.message, true); } };
+}
+
+async function showOrders(main) {
+  const [{ orders }, { shops }, { products }] = await Promise.all([api("/api/orders"), api("/api/shops"), api("/api/products")]);
+  const rows = orders.map((order) => `<tr><td><strong>${esc(order.shop.name)}</strong></td><td>${dateText(order.createdAt)}</td><td>${order.items.length} lines</td><td>${money(order.bookedValue)}</td><td>${statusBadge(order.status)}</td><td>${order.invoice ? esc(order.invoice.invoiceNo) : "—"}</td><td><div class="actions">${!order.pickList && ["pending", "picked"].includes(order.status) && ["owner", "admin", "cashier", "dsr"].includes(state.user.role) ? `<button class="btn secondary small" data-create-pick="${esc(order.id)}">Create pick list</button>` : ""}${order.pickList?.status === "pending" ? `<button class="btn secondary small" data-complete-pick="${esc(order.pickList.id)}">Complete pick list</button>` : ""}${order.status === "picked" && !order.invoice ? `<button class="btn small" data-convert-order="${esc(order.id)}">Create invoice</button>` : ""}</div></td></tr>`);
+  const shopOptions = `<option value="">Choose shop…</option>${shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
+  const productOptions = products.map((p) => `<option value="${esc(p.id)}" data-rate="${esc(p.rates[0]?.pieceRate || 0)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("");
+  main.innerHTML = `${pageHead("Orders", "Booked order value is tracked separately from posted invoice sales.")}${panel("Recent orders", table(["Shop", "Booked", "Lines", "Value", "Status", "Invoice", ""], rows))}<div style="height:16px"></div>${panel("Book an order", `<form id="order-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}<div class="field"><label>Product</label><select name="productId" required><option value="">Choose product…</option>${productOptions}</select></div>${input("Quantity", "quantity", "number", "1", "min=\"1\" required")}${input("Notes", "notes")}<div class="span-2"><button class="btn">Save order</button></div></form>`)}`;
+  document.getElementById("order-form").onsubmit = async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); try { await api("/api/orders", { method: "POST", body: { shopId: form.get("shopId"), notes: form.get("notes"), items: [{ productId: form.get("productId"), quantity: Number(form.get("quantity")) }] } }); toast("Order booked"); renderPage(); } catch (e) { toast(e.message, true); } };
+  main.querySelectorAll("[data-create-pick]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/orders/${button.dataset.createPick}/pick-list`, { method: "POST", body: {} }); toast("Pick list created"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-complete-pick]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/pick-lists/${button.dataset.completePick}/status`, { method: "PATCH", body: { status: "completed" } }); toast("Pick list completed"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-convert-order]").forEach((button) => button.addEventListener("click", () => { const order = orders.find((item) => item.id === button.dataset.convertOrder); state.pendingOrderId = order.id; state.preloadShopId = order.shopId; state.lines = order.items.map((item) => ({ productId: item.productId, quantity: item.quantity, cartons: Math.floor(item.quantity / item.product.piecesPerCarton), pieces: item.quantity % item.product.piecesPerCarton, unitRate: String(item.rate), discountAmount: "0" })); state.page = "bill"; renderShell(); }));
+}
+
+async function showReturns(main) {
+  const [{ returns }, { shops }, { products }, { invoices }] = await Promise.all([api("/api/returns"), api("/api/shops"), api("/api/products"), api("/api/invoices")]);
+  const rows = returns.map((record) => `<tr><td><strong>${esc(record.shop.name)}</strong><div class="muted">${dateText(record.createdAt)}</div></td><td>${esc(record.reason)}</td><td>${record.items.map((item) => `${esc(item.product.brand.name)} · ${esc(item.product.name)} × ${item.quantity}`).join("<br>")}</td><td>${money(record.totalAmount)}</td><td>${statusBadge(record.status)}</td><td>${isManager() && record.status === "pending" ? `<button class="btn small" data-return-review="${esc(record.id)}">Approve</button> <button class="btn danger small" data-return-reject="${esc(record.id)}">Reject</button>` : ""}</td></tr>`);
+  const shopOptions = `<option value="">Choose shop…</option>${shops.map((shop) => `<option value="${esc(shop.id)}">${esc(shop.name)}</option>`).join("")}`;
+  const productOptions = `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`;
+  const invoiceOptions = `<option value="">No invoice selected</option>${invoices.map((invoice) => `<option value="${esc(invoice.id)}">${esc(invoice.invoiceNo)} · ${esc(invoice.shop.name)} · ${money(invoice.netAmount)}</option>`).join("")}`;
+  main.innerHTML = `${pageHead("Sales returns", "Submit a return for review. Only approved returns post a credit to the shop ledger.")}${panel("Recent returns", table(["Shop / date", "Reason", "Items", "Amount", "Status", "Review"], rows))}<div style="height:16px"></div>${panel("Submit a return", `<form id="return-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Related invoice (optional)", "invoiceId", invoiceOptions)}${select("Product", "productId", productOptions, true)}${input("Quantity", "quantity", "number", "1", "min=\"1\" required")}${input("Return amount (Rs)", "amount", "number", "", "min=\"0.01\" step=\"0.01\" required")}${input("Reason", "reason", "text", "", "required maxlength=\"500\"")}<div class="span-2"><button class="btn">Submit for approval</button></div></form>`)}`;
+  document.getElementById("return-form").onsubmit = async (event) => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); try { await api("/api/returns", { method: "POST", body: { shopId: data.shopId, invoiceId: data.invoiceId || undefined, reason: data.reason, items: [{ productId: data.productId, quantity: Number(data.quantity), amount: data.amount }] } }); toast("Return submitted for review"); renderPage(); } catch (e) { toast(e.message, true); } };
+  main.querySelectorAll("[data-return-review]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/returns/${button.dataset.returnReview}/review`, { method: "PATCH", body: { status: "approved" } }); toast("Return approved and credited to the ledger"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-return-reject]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/returns/${button.dataset.returnReject}/review`, { method: "PATCH", body: { status: "rejected" } }); toast("Return rejected; shop balance unchanged"); renderPage(); } catch (e) { toast(e.message, true); } }));
+}
+
+async function showProfile(main) {
+  const profileId = state.profileId || state.user.id;
+  const [profile, { shops }] = await Promise.all([api(`/api/profiles/${encodeURIComponent(profileId)}`), api("/api/shops")]);
+  const assigned = shops.shops.filter((shop) => profile.shops.includes(shop.id));
+  const cleared = profile.payments.filter((payment) => payment.status === "cleared").reduce((sum, payment) => sum + Number(payment.amount), 0);
+  const pendingPickLists = profile.pickLists.filter((pick) => pick.status === "pending");
+  const outstanding = assigned.reduce((sum, shop) => sum + Number(shop.currentOutstanding), 0);
+  const invoiceRows = profile.invoices.map((invoice) => `<tr><td>${esc(invoice.invoiceNo)}</td><td>${dateText(invoice.postedAt)}</td><td>${esc(invoice.shop.name)}</td><td>${money(invoice.netAmount)}</td></tr>`);
+  const orderRows = profile.orders.map((order) => `<tr><td>${dateText(order.createdAt)}</td><td>${esc(order.shop.name)}</td><td>${statusBadge(order.status)}</td><td>${money(order.bookedValue)}</td></tr>`);
+  const shopRows = assigned.map((shop) => `<tr><td>${esc(shop.name)}</td><td>${esc(shop.phone || "—")}</td><td>${money(shop.creditLimit)}</td><td>${money(shop.currentOutstanding)}</td></tr>`);
+  const pickRows = profile.pickLists.map((pick) => `<tr><td>${dateText(pick.createdAt)}</td><td>${esc(pick.shop.name)}</td><td>${pick.items.length} items</td><td>${statusBadge(pick.status)}</td></tr>`);
+  const historyRows = [...profile.dailyHistory.map((row) => [`Daily · ${row.date}`, row.sales]), ...profile.monthlyHistory.map((row) => [`Monthly · ${row.month}`, row.sales])].map(([label, sales]) => `<tr><td>${esc(label)}</td><td>${money(sales)}</td></tr>`);
+  main.innerHTML = `${pageHead("Staff profile", "Assigned shops, orders, collections, documents and sales history.", `<button class="btn secondary small" data-back="${isManager() ? "staff" : "dashboard"}">${isManager() ? "Back to staff" : "Back to overview"}</button>`)}<div class="panel"><div class="profile-header"><div class="avatar">${esc(profile.user.name.slice(0,1).toUpperCase())}</div><div><h2>${esc(profile.user.name)}</h2><p class="subtle">${esc(profile.user.role.replaceAll("_", " "))} · ${esc(profile.user.employeeCode || "No employee code")} · ${esc(profile.user.phone || "No phone")}</p></div></div></div><div style="height:16px"></div><div class="grid kpi-grid">${[["Assigned shops", assigned.length], ["Pending pick lists", pendingPickLists.length], ["Completed orders", profile.completedOrders], ["Outstanding", money(outstanding)], ["Sales", money(profile.invoiceSales)], ["Cleared collections", money(cleared)], ["Pending documents", profile.imports.filter((item) => item.status === "review").length], ["Pending orders", profile.pendingOrders]].map(([label,value]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value">${esc(value)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Assigned shops", table(["Shop", "Phone", "Credit limit", "Outstanding"], shopRows))}${panel("Daily and monthly sales", table(["Period", "Net sales"], historyRows))}${panel("Orders", table(["Date", "Shop", "Status", "Booked value"], orderRows))}${panel("Pending pick lists", table(["Date", "Shop", "Lines", "Status"], pickRows))}${panel("Posted invoices", table(["Invoice", "Date", "Shop", "Net"], invoiceRows))}${panel("Imported documents", table(["Document", "Date", "Status"], profile.imports.map((item) => `<tr><td>${esc(item.originalName)}</td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td></tr>`)))}</div>`;
+  main.querySelector("[data-back]").onclick = () => { state.page = "staff"; renderShell(); };
+}
+
+async function showCollections(main) {
+  const { payments } = await api("/api/payments"); const { shops } = await api("/api/shops");
+  const rows = payments.map((payment) => `<tr><td><strong>${esc(payment.shop.name)}</strong><div class="muted">${dateText(payment.paymentDate)}</div></td><td>${esc(payment.method.replaceAll("_", " "))}</td><td>${money(payment.amount)}</td><td>${statusBadge(payment.status)}</td><td>${esc(payment.reference || "—")}${payment.proof ? ` · <a href="/api/payments/${esc(payment.id)}/proof" target="_blank" rel="noopener">proof</a>` : ""}</td><td>${isManager() && ["pending", "under_review"].includes(payment.status) ? `<button class="btn small" data-review="${esc(payment.id)}">Clear</button> <button class="btn danger small" data-reject="${esc(payment.id)}">Reject</button>` : ""}</td></tr>`);
+  const shopOptions = `<option value="">Choose shop…</option>${shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
+  const denominations = [5000, 1000, 500, 100, 50, 20, 10].map((denom) => `<div class="note-input"><label>Rs ${denom}</label><input type="number" min="0" step="1" name="denom-${denom}" value="0"></div>`).join("");
+  const form = `<form id="payment-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Collection method", "method", `<option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="mobile_wallet">Mobile wallet</option><option value="cheque">Cheque</option><option value="other">Other</option>`, true)}<div id="cash-fields" class="span-2"><div class="note-inputs">${denominations}</div><p id="cash-total" class="subtle">Cash total: Rs 0.00</p></div><div id="online-fields" class="hidden span-2">${input("Amount (Rs)", "amount", "number", "", "min=\"0.01\" step=\"0.01\"")}${input("Transaction reference", "reference")}${input("Expected clearance date", "expectedClearanceAt", "date")}${input("Payment proof", "proof", "file", "", "accept=\"image/jpeg,image/png,application/pdf\"")}</div>${input("Payment date", "paymentDate", "date", dateInput())}<div class="span-2"><button class="btn">Submit collection for verification</button></div></form>`;
+  main.innerHTML = `${pageHead("Collection management", "Only cleared collections reduce shop balances. Every submission is recorded for review.")}${panel("Recent collections", table(["Shop / date", "Method", "Amount", "Status", "Reference / proof", "Review"], rows))}<div style="height:16px"></div>${panel("Record cash or online payment", form, "Cash entries remain pending until verified by an owner or administrator.")}`;
+  const paymentForm = document.getElementById("payment-form"); const method = paymentForm.elements.method;
+  const updateMethod = () => { const cash = method.value === "cash"; document.getElementById("cash-fields").classList.toggle("hidden", !cash); document.getElementById("online-fields").classList.toggle("hidden", cash); };
+  method.onchange = updateMethod; updateMethod();
+  paymentForm.querySelectorAll("[name^='denom-']").forEach((el) => el.addEventListener("input", () => { const total = [...paymentForm.querySelectorAll("[name^='denom-']")].reduce((sum, node) => sum + Number(node.name.split("-")[1]) * Number(node.value || 0), 0); document.getElementById("cash-total").textContent = `Cash total: ${money(total)}`; }));
+  paymentForm.onsubmit = async (event) => {
+    event.preventDefault(); try {
+      const data = new FormData(paymentForm); const methodValue = data.get("method"); const body = new FormData();
+      body.append("shopId", data.get("shopId")); body.append("method", methodValue); body.append("paymentDate", data.get("paymentDate")); body.append("idempotencyKey", crypto.randomUUID()); if (data.get("expectedClearanceAt")) body.append("expectedClearanceAt", data.get("expectedClearanceAt"));
+      if (methodValue === "cash") { const denominations = {}; [5000,1000,500,100,50,20,10].forEach((d) => denominations[d] = Number(data.get(`denom-${d}`) || 0)); body.append("denominations", JSON.stringify(denominations)); }
+      else { body.append("amount", data.get("amount")); body.append("reference", data.get("reference")); if (data.get("proof")?.size) body.append("proof", data.get("proof")); }
+      await api("/api/payments", { method: "POST", body }); toast("Collection submitted for verification"); renderPage();
+    } catch (e) { toast(e.message, true); }
+  };
+  main.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", async () => { const notes = prompt("Verification note (optional):") || ""; try { await api(`/api/payments/${button.dataset.review}/review`, { method: "PATCH", body: { status: "cleared", notes } }); toast("Payment cleared and posted to ledger"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-reject]").forEach((button) => button.addEventListener("click", async () => { const notes = prompt("Reason for rejection:") || ""; try { await api(`/api/payments/${button.dataset.reject}/review`, { method: "PATCH", body: { status: "rejected", notes } }); toast("Payment rejected; balance unchanged"); renderPage(); } catch (e) { toast(e.message, true); } }));
+}
+
+async function showHistory(main) {
+  const { invoices } = await api("/api/invoices");
+  const rows = invoices.map((invoice) => `<tr><td><strong>${esc(invoice.invoiceNo)}</strong></td><td>${dateText(invoice.postedAt)}</td><td>${esc(invoice.shop.name)}</td><td>${invoice.items.length}</td><td>${money(invoice.grossAmount)}</td><td>${invoice.taxPercent.toFixed(2)}% · ${money(invoice.taxAmount)}</td><td>${money(invoice.discountAmount)}</td><td><strong>${money(invoice.netAmount)}</strong></td><td><a class="btn secondary small" href="/api/invoices/${encodeURIComponent(invoice.id)}/pdf" target="_blank" rel="noopener">PDF</a></td></tr>`);
+  main.innerHTML = `${pageHead("Bill history", "Posted invoices preserve the rate, tax and discount values used at the time.")} ${panel("Invoices", table(["Invoice", "Date", "Shop", "Lines", "Gross Amount", "Tax % / amount", "Discounts", "Final", ""], rows, "No invoices have been posted yet."))}`;
+}
+
+async function showReports(main) {
+  const from = dateInput(new Date(Date.now() - 6 * 86400000)); const to = dateInput();
+  const [shopsData, productsData, usersData] = await Promise.all([api("/api/shops"), api("/api/products"), isManager() ? api("/api/users") : Promise.resolve({ users: [] })]);
+  const shops = `<option value="">All accessible shops</option>${shopsData.shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
+  const brands = [...new Set(productsData.products.map((p) => p.brand.name))].sort();
+  const brandOptions = `<option value="">All brands</option>${brands.map((brand) => `<option value="${esc(brand)}">${esc(brand)}</option>`).join("")}`;
+  const staff = usersData.users;
+  const dsrs = `<option value="">All DSRs</option>${staff.filter((u) => u.role === "dsr").map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
+  const bookers = `<option value="">All order bookers</option>${staff.filter((u) => u.role === "order_booker").map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
+  const people = isManager() ? `${select("DSR", "report-dsr", dsrs)}${select("Order Booker", "report-booker", bookers)}` : "";
+  main.innerHTML = `${pageHead("Reports", "Review staff performance, shop balances, daily brand sales and date-filtered invoices.")}<div class="panel"><div class="report-filters"><label class="subtle">From <input id="report-from" type="date" value="${from}"></label><label class="subtle">To <input id="report-to" type="date" value="${to}"></label>${select("Shop", "report-shop", shops)}${people}<button class="btn" id="load-report">Run report</button><button class="btn secondary" id="export-csv">Export CSV</button><button class="btn secondary" id="export-pdf">Export PDF</button></div><p class="subtle">Daily brand reports include cartons, pieces, quantity, gross, tax, discounts and final sales. Choose a pack size for 25-piece, 50-piece or other summaries.</p><div class="report-filters"><label class="subtle">Daily report date <input id="brand-date" type="date" value="${to}"></label><label class="subtle">Pieces per pack <input id="piece-size" type="number" min="1" value="25" style="width:90px"></label>${select("Brand", "report-brand", brandOptions)}<button class="btn secondary" id="load-brands">Daily brand report</button></div></div><div id="report-output" style="margin-top:16px"></div>`;
+  const filters = () => {
+    const query = new URLSearchParams({ from: document.getElementById("report-from").value, to: document.getElementById("report-to").value });
+    const shop = document.getElementById("report-shop").value; const dsr = document.getElementById("report-dsr")?.value; const booker = document.getElementById("report-booker")?.value;
+    if (shop) query.set("shopId", shop); if (dsr) query.set("dsrId", dsr); if (booker) query.set("orderBookerId", booker);
+    return query;
+  };
+  document.getElementById("load-report").onclick = async () => { try { const report = await api(`/api/reports/summary?${filters()}`); document.getElementById("report-output").innerHTML = panel("Sales summary", `<div class="pill-row"><span class="pill">${report.invoiceCount} invoices</span><span class="pill">Gross ${money(report.gross)}</span><span class="pill">Tax ${money(report.tax)}</span><span class="pill">Discounts ${money(report.discounts)}</span><span class="pill">Net ${money(report.net)}</span></div>${table(["Invoice", "Shop", "DSR", "Order Booker", "Date", "Gross", "Tax", "Discount", "Net"], report.invoices.map((i) => `<tr><td>${esc(i.invoiceNo)}</td><td>${esc(i.shop)}</td><td>${esc(i.dsr || "—")}</td><td>${esc(i.orderBooker || "—")}</td><td>${dateText(i.postedAt)}</td><td>${money(i.gross)}</td><td>${money(i.tax)}</td><td>${money(i.discounts)}</td><td>${money(i.net)}</td></tr>`))}`); } catch (e) { toast(e.message, true); } };
+  document.getElementById("load-brands").onclick = async () => { try { const query = filters(); query.set("date", document.getElementById("brand-date").value); query.set("pieceSize", document.getElementById("piece-size").value || "0"); const brand = document.getElementById("report-brand").value; if (brand) query.set("brand", brand); const report = await api(`/api/reports/brands/daily?${query}`); const packSize = Number(report.pieceSize); document.getElementById("report-output").innerHTML = panel(`Daily brand report · ${esc(report.date)} · ${packSize} pieces per pack`, table(["Brand", "Cartons", "Pieces", "Quantity", "Whole packs", "Gross", "Tax", "Discounts", "Final sales"], report.rows.map((row) => `<tr><td>${esc(row.brand)}</td><td>${row.cartons}</td><td>${row.pieces}</td><td>${row.quantity}</td><td>${Math.floor(row.quantity / packSize)} packs · ${row.quantity % packSize} left</td><td>${money(row.gross)}</td><td>${money(row.tax)}</td><td>${money(row.discounts)}</td><td>${money(row.finalSales)}</td></tr>`))); } catch (e) { toast(e.message, true); } };
+  document.getElementById("export-csv").onclick = () => { window.location.href = `/api/reports/export.csv?${filters()}`; };
+  document.getElementById("export-pdf").onclick = () => { window.location.href = `/api/reports/export.pdf?${filters()}`; };
+}
+
+async function showAudit(main) {
+  if (!isManager()) throw new Error("Only owners and administrators can view the audit log.");
+  const { logs } = await api("/api/audit");
+  main.innerHTML = `${pageHead("Audit log", "A chronological record of key account and financial actions.")}${panel("Recent activity", table(["Time", "Actor", "Action", "Record", "Details"], logs.map((log) => `<tr><td>${dateText(log.createdAt)} ${new Date(log.createdAt).toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit" })}</td><td>${esc(log.actor?.name || "System")}</td><td>${esc(log.action)}</td><td>${esc(log.entityType)} · ${esc(log.entityId || "—")}</td><td>${esc(JSON.stringify(log.metadata || {}))}</td></tr>`)))}`;
+}
+
+appRoot.addEventListener("click", (event) => { if (event.target.matches("[data-goto]")) { state.page = event.target.dataset.goto; renderShell(); } });
+async function init() {
+  try { const me = await api("/api/me"); state.user = me.user; state.csrf = me.csrfToken || ""; await renderShell(); }
+  catch {
+    try { await getCsrf(); const setup = await api("/api/setup/status"); renderLogin(setup.setupRequired); }
+    catch (error) { appRoot.innerHTML = `<div class="login-wrap"><div class="login-card-wrap" style="grid-column:1/-1"><div class="card"><span class="brand-mark">!</span><h2>ScanBill could not connect</h2><p class="subtle">The app or database is not ready yet. Refresh this page once deployment is healthy.</p><p class="notice error">${esc(error.message)}</p></div></div></div>`; }
+  }
+}
+init();
