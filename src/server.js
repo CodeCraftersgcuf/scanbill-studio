@@ -29,7 +29,6 @@ const isProduction = process.env.NODE_ENV === "production";
 const roles = ["owner", "admin", "order_booker", "dsr", "cashier"];
 
 if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) throw new Error("SESSION_SECRET must contain at least 32 characters");
-if (!process.env.INITIAL_SETUP_TOKEN || process.env.INITIAL_SETUP_TOKEN.length < 24) throw new Error("INITIAL_SETUP_TOKEN must contain at least 24 characters");
 if (isProduction && !process.env.APP_ORIGIN?.startsWith("https://")) throw new Error("APP_ORIGIN must use HTTPS in production");
 await mkdir(uploadDir, { recursive: true, mode: 0o700 });
 
@@ -159,10 +158,7 @@ app.get("/api/csrf", (req, res) => {
 app.post("/api/setup/owner", loginLimiter, asyncRoute(async (req, res) => {
   const owners = await prisma.user.count({ where: { role: "owner" } });
   if (owners > 0) throw httpError(409, "Initial owner setup is already closed");
-  const token = String(req.body.setupToken || "");
-  const expected = process.env.INITIAL_SETUP_TOKEN;
-  if (token.length !== expected.length || !timingSafeEqual(Buffer.from(token), Buffer.from(expected))) throw httpError(403, "Invalid one-time setup token");
-  const input = z.object({ name: z.string().trim().min(2).max(120), email: z.string().trim().email().max(200), password: z.string().min(12).max(200), setupToken: z.string().min(24) }).parse(req.body);
+  const input = z.object({ name: z.string().trim().min(2).max(120), email: z.string().trim().email().max(200), password: z.string().min(8).max(200) }).parse(req.body);
   const passwordHash = await bcrypt.hash(input.password, 12);
   const user = await prisma.user.create({ data: { name: input.name, email: input.email.toLowerCase(), passwordHash, role: "owner" } });
   await audit(prisma, user.id, "owner.initialized", "user", user.id);
