@@ -220,22 +220,137 @@ async function showBill(main) {
   };
 }
 async function showScan(main) {
-  const data = await api("/api/imports"); state.imports = data.imports;
-  const rows = data.imports.map((item) => `<tr><td><button class="btn secondary small" data-import="${esc(item.id)}">${esc(item.originalName)}</button></td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td><td>${item.parsedData?.extractedLineCount ?? "—"}</td></tr>`);
-  main.innerHTML = `${pageHead("Scan & bill", "Import a bill image or PDF, then verify and correct extracted data before use.")}<div class="grid two-col"><div>${panel("Upload a document", `<form id="document-form"><div class="drop-zone"><strong>Choose a PDF, JPG or PNG</strong><p>Files are stored privately. Maximum 20 MB.</p><input type="file" id="document" name="document" accept="application/pdf,image/jpeg,image/png" required></div><button class="btn" style="margin-top:12px">Upload and extract</button></form>`, "OCR runs locally with Tesseract; text PDFs are read directly first.")}${panel("Paste copied PDF text", `<form id="paste-form"><div class="field"><label for="paste-text">Copied bill text</label><textarea id="paste-text" name="text" required></textarea></div><button class="btn secondary">Parse pasted text</button></form>`)}</div><div>${panel("Recent imports", table(["Document", "Imported", "Status", "Lines"], rows, "Imported documents will appear here."))}<div id="import-editor"></div></div></div>`;
-  document.getElementById("document-form").onsubmit = async (event) => { event.preventDefault(); const data = new FormData(event.currentTarget); try { const result = await api("/api/imports", { method: "POST", body: data }); toast("Document imported for review"); state.page = "scan"; await renderPage(); await showImport(result.import.id); } catch (e) { toast(e.message, true); } };
-  document.getElementById("paste-form").onsubmit = async (event) => { event.preventDefault(); try { const result = await api("/api/imports/paste", { method: "POST", body: { text: document.getElementById("paste-text").value } }); toast("Text parsed for review"); await renderPage(); await showImport(result.import.id); } catch (e) { toast(e.message, true); } };
-  main.querySelectorAll("[data-import]").forEach((button) => button.addEventListener("click", () => showImport(button.dataset.import)));
+  const [{ imports }, { dsrs }] = await Promise.all([api("/api/imports"), api("/api/import-dsrs")]);
+  state.imports = imports; state.importDsrs = dsrs;
+  state.scanKind ||= state.user.role === "order_booker" ? "bill" : "picklist";
+  if (state.user.role === "dsr") state.scanDsrId = state.user.id;
+  const dsrOptions = (selected = "") => `<option value="">Select DSR…</option>${state.importDsrs.map(d => `<option value="${esc(d.id)}" ${d.id === selected ? "selected" : ""}>${esc(d.name)}</option>`).join("")}`;
+  const rows = imports.map(item => `<tr><td><button class="btn secondary small" data-import="${esc(item.id)}">${esc(item.parsedData?.picklistNo || item.originalName)}</button></td><td>${esc(item.parsedData?.dsrName || "—")}</td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td><td>${item.parsedData?.extractedLineCount ?? "—"}</td></tr>`);
+  main.innerHTML = `${pageHead("Scan & bill", "Select the DSR, upload or paste a pick list, then check and save the extracted information.")}
+    ${panel("1. Choose document type and DSR", `<div class="form-grid">${select("Document type", "scan-kind", '<option value="picklist">Delivery pick list</option><option value="bill">Ordinary bill</option>')}
+      <div id="scan-dsr-wrap">${select("DSR / delivery representative", "scan-dsr", dsrOptions(state.scanDsrId), true)}</div>
+      ${isManager() ? '<div class="span-2"><button type="button" class="btn secondary small" id="new-import-dsr">+ Add DSR</button><div id="dsr-editor"></div></div>' : ""}</div>`, "A pick list is assigned to one delivery representative.")}
+    <div id="scan-step2" style="margin-top:16px"><div class="grid two-col">
+    ${panel("2. Upload a document", `<form id="document-form"><div class="drop-zone"><strong>Choose a PDF, JPG or PNG</strong><p>Maximum 20 MB. Both pages of a PDF are read together.</p><input type="file" id="document" name="document" accept="application/pdf,image/jpeg,image/png" required></div><button class="btn" style="margin-top:12px">Upload and review</button></form>`)}
+    ${panel("Or paste copied PDF text", `<form id="paste-form"><div class="field"><label for="paste-text">Copied pick list or bill text</label><textarea id="paste-text" name="text" required placeholder="Paste all pages of the document here"></textarea></div><button class="btn secondary">Parse and review</button></form>`)}</div></div>
+    <div id="import-editor" style="margin-top:16px"></div>
+    <div style="margin-top:16px">${panel("Recent imports", table(["Document", "DSR", "Imported", "Status", "Rows"], rows, "Imported documents will appear here."))}</div>`;
+  const mode = document.getElementById("scan-kind");
+  const dsr = document.getElementById("scan-dsr");
+  mode.value = state.scanKind;
+  const sync = () => {
+    state.scanKind = mode.value; state.scanDsrId = dsr.value;
+    document.getElementById("scan-dsr-wrap").hidden = mode.value !== "picklist";
+    const disabled = mode.value === "picklist" && !dsr.value;
+    document.querySelectorAll("#scan-step2 button").forEach(b => b.disabled = disabled);
+  };
+  mode.onchange = sync; dsr.onchange = sync; sync();
+  const newDsr = document.getElementById("new-import-dsr");
+  if (newDsr) newDsr.onclick = () => {
+    const target = document.getElementById("dsr-editor");
+    target.innerHTML = `<form id="quick-dsr" class="form-grid" style="margin-top:12px">${input("DSR full name","quick-dsr-name","text","","required minlength='2' maxlength='120'")}${input("Phone (optional)","quick-dsr-phone","tel","","maxlength='40'")}<div class="span-2"><button class="btn">Add and select DSR</button> <button type="button" class="btn secondary" id="cancel-quick-dsr">Cancel</button><p class="muted">This creates a tracking profile. It does not give the DSR a login.</p></div></form>`;
+    document.getElementById("cancel-quick-dsr").onclick = () => target.innerHTML = "";
+    document.getElementById("quick-dsr").onsubmit = async event => {
+      event.preventDefault(); const submit = event.currentTarget.querySelector("button"); submit.disabled = true;
+      try {
+        const result = await api("/api/import-dsrs", { method: "POST", body: { name: document.getElementById("quick-dsr-name").value, phone: document.getElementById("quick-dsr-phone").value } });
+        if (!state.importDsrs.some(x => x.id === result.dsr.id)) state.importDsrs.push(result.dsr);
+        dsr.innerHTML = dsrOptions(result.dsr.id); mode.value = "picklist"; sync(); target.innerHTML = ""; toast("DSR selected");
+      } catch (e) { toast(e.message, true); submit.disabled = false; }
+    };
+  };
+  async function submitImport(event, pasted) {
+    event.preventDefault();
+    if (mode.value === "picklist" && !dsr.value) return toast("Choose a DSR first", true);
+    const button = event.currentTarget.querySelector("button"); button.disabled = true; const label = button.textContent; button.textContent = "Extracting…";
+    try {
+      const body = pasted ? { text: document.getElementById("paste-text").value, kind: mode.value, dsrId: dsr.value || undefined } : new FormData(event.currentTarget);
+      if (!pasted) { body.set("kind", mode.value); if (dsr.value) body.set("dsrId", dsr.value); }
+      const result = await api(pasted ? "/api/imports/paste" : "/api/imports", { method: "POST", body });
+      toast(result.duplicate ? "Previously imported document opened" : "Extraction complete. Review below.");
+      const preview = result.duplicate && mode.value === "picklist" && result.import.parsedData?.kind !== "picklist" ? (await api("/api/imports/" + encodeURIComponent(result.import.id) + "/reparse", { method: "POST", body: { kind: "picklist", dsrId: dsr.value } })).import : result.import;
+      await showScan(main); await showImport(preview.id, preview);
+    } catch (e) { toast(e.message, true); button.disabled = false; button.textContent = label; }
+  }
+  document.getElementById("document-form").onsubmit = event => submitImport(event, false);
+  document.getElementById("paste-form").onsubmit = event => submitImport(event, true);
+  main.querySelectorAll("[data-import]").forEach(button => button.onclick = () => showImport(button.dataset.import));
 }
-async function showImport(id) {
-  const item = state.imports.find((x) => x.id === id); if (!item) return;
+const pickFields = [
+  ["productCode","Product code"], ["productName","Description"], ["cartons","Cartons","number"], ["pieces","Pieces","number"], ["grossAmount","Gross (Rs)","decimal"], ["weight","Weight (kg)","decimal"]
+];
+const invoiceFields = [
+  ["invoiceNo","Invoice no."], ["customerCode","Customer code"], ["customerName","Customer"], ["salesRoute","Route"], ["netAmount","Net payable (Rs)","decimal"]
+];
+const billFields = [["productName","Product"],["quantity","Quantity","number"],["rate","Rate (Rs)","decimal"],["grossAmount","Gross (Rs)","decimal"]];
+function editableImportRow(fields, item = {}) {
+  return `<tr>${fields.map(([key,label,type]) => `<td><input aria-label="${esc(label)}" data-field="${key}" value="${esc(item[key] ?? (type === "number" ? 0 : ""))}" type="${type === "number" || type === "decimal" ? "number" : "text"}" ${type ? 'min="0" step="' + (type === "number" ? "1" : "0.001") + '"' : 'maxlength="240"'} style="width:100%;min-width:${["productName","customerName"].includes(key) ? "195" : "105"}px"></td>`).join("")}<td><button class="btn secondary small" type="button" data-remove-row>Remove</button></td></tr>`;
+}
+function importTable(id, fields, rows) {
+  return `<div class="scroll-table"><table><thead><tr>${fields.map(f => `<th>${esc(f[1])}</th>`).join("")}<th></th></tr></thead><tbody id="${id}">${rows.map(r => editableImportRow(fields,r)).join("")}</tbody></table></div><button type="button" class="btn secondary small" data-add-row="${id}" style="margin-top:10px">+ Add row</button>`;
+}
+function importRows(id, fields) {
+  return [...document.querySelectorAll("#" + id + " tr")].map((r,i) => Object.fromEntries([["row",i+1],...fields.map(([k,,type]) => { const raw = r.querySelector('[data-field="' + k + '"]').value.trim(); return [k, type === "number" ? Number(raw) : raw]; })]));
+}
+async function showImport(id, supplied) {
+  const item = supplied || state.imports.find(x => x.id === id); if (!item) return;
   const editor = document.getElementById("import-editor"); if (!editor) return;
-  const shopList = await api("/api/shops");
-  const fileUrl = `/api/imports/${encodeURIComponent(id)}/file`;
-  const preview = item.mimeType === "application/pdf" ? `<iframe class="document-preview" src="${fileUrl}" title="Original bill"></iframe>` : `<img class="document-preview" src="${fileUrl}" alt="Original bill">`;
-  editor.innerHTML = `<div style="height:14px"></div>${panel("Review extracted data", `<div class="split"><div>${preview}<div class="muted">${esc(item.mimeType)} · ${Math.round(item.sizeBytes / 1024)} KB · <a href="${fileUrl}" target="_blank" rel="noopener">Open original</a></div><div class="field"><label>Extracted text</label><textarea id="import-text">${esc(item.extractedText)}</textarea></div></div><div><div class="field"><label>Editable parsed data (JSON)</label><textarea id="import-json" style="min-height:200px">${esc(JSON.stringify(item.parsedData || {}, null, 2))}</textarea></div><div class="field"><label>Associate shop</label><select id="import-shop"><option value="">No shop selected</option>${shopList.shops.map((s) => `<option value="${esc(s.id)}" ${item.shopId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div><div class="actions"><button class="btn" id="save-import">Save corrections</button><select id="import-status"><option value="review">Needs review</option><option value="ready">Ready</option><option value="used">Used</option><option value="rejected">Rejected</option></select></div></div></div>`)}`;
-  document.getElementById("save-import").onclick = async () => { try { const parsedData = JSON.parse(document.getElementById("import-json").value); await api(`/api/imports/${id}`, { method: "PATCH", body: { shopId: document.getElementById("import-shop").value || null, extractedText: document.getElementById("import-text").value, parsedData, status: document.getElementById("import-status").value } }); toast("Corrections saved"); } catch (e) { toast(e.message, true); } };
+  const parsed = item.parsedData || {};
+  const isPick = parsed.kind === "picklist";
+  const chosenDsr = parsed.dsrId || state.scanDsrId || "";
+  const options = `<option value="">Select DSR…</option>${(state.importDsrs || []).map(d => `<option value="${esc(d.id)}" ${d.id===chosenDsr?"selected":""}>${esc(d.name)}</option>`).join("")}`;
+  const fileUrl = "/api/imports/" + encodeURIComponent(id) + "/file";
+  const preview = item.mimeType === "application/pdf" ? `<iframe class="document-preview" src="${fileUrl}" title="Original document"></iframe>` : item.mimeType.startsWith("image/") ? `<img class="document-preview" src="${fileUrl}" alt="Original document">` : "";
+  const header = isPick ? `<div class="form-grid">${select("Assigned DSR","review-dsr",options,true)}${input("Pick list number","pick-number","text",parsed.picklistNo || "")}${input("Delivery date","pick-date","text",parsed.deliveryDate || "")}${input("Sales route","pick-route","text",parsed.route || "")}</div>` : "";
+  const tables = isPick ? `<h3>Product summary</h3><p class="muted">Delivery-wide totals. These are not individual customer invoice lines.</p>${importTable("product-review-rows",pickFields,parsed.items || [])}
+    <h3 style="margin-top:22px">Customer invoices</h3>${importTable("invoice-review-rows",invoiceFields,parsed.invoices || [])}` :
+    `<h3>Bill items</h3>${importTable("product-review-rows",billFields,parsed.items || [])}`;
+  const totals = isPick ? `<div class="form-grid" style="margin-top:14px">${input("Printed gross (Rs)","printed-gross","number",parsed.statedGross ?? "",'min="0" step="0.001"')}${input("Printed net (Rs)","printed-net","number",parsed.statedTotal ?? "",'min="0" step="0.001"')}${input("Printed cartons","printed-cartons","number",parsed.statedCartons ?? "",'min="0" step="1"')}${input("Printed pieces","printed-pieces","number",parsed.statedPieces ?? "",'min="0" step="1"')}</div>` : `${input("Printed bill total (Rs)","printed-net","number",parsed.statedTotal ?? "",'min="0" step="0.001"')}`;
+  const shops = isPick ? [] : (await api("/api/shops")).shops;
+  const shopControl = isPick ? "" : select("Associate shop","import-shop",'<option value="">No shop selected</option>'+shops.map(s=>`<option value="${esc(s.id)}" ${item.shopId === s.id?"selected":""}>${esc(s.name)}</option>`).join(""));
+  editor.innerHTML = panel("3. Review and edit extracted information", `<form id="review-import">${header}${(parsed.warnings || []).map(w=>`<p class="notice error">${esc(w)}</p>`).join("")}
+    <div id="review-summary" class="pill-row" style="margin:12px 0"></div>${tables}${totals}${shopControl}<div class="actions" style="margin-top:14px">${select("Review status","import-status",["review","ready","used","rejected"].map(s=>`<option value="${s}" ${item.status===s?"selected":""}>${s==="review"?"Needs review":s==="ready"?"Ready":s==="used"?"Used":"Rejected"}</option>`).join(""))}<button class="btn">Save corrections</button></div></form>
+    <details ${isPick ? "" : "open"} style="margin-top:18px"><summary>Original document and extracted text</summary>${preview}<p><a href="${fileUrl}" target="_blank" rel="noopener">Open original document</a></p><div class="field"><label for="import-text">Extracted text</label><textarea id="import-text" style="min-height:160px">${esc(item.extractedText)}</textarea></div>${isPick?"":select("DSR for pick list re-extraction","reparse-dsr",options)}<button class="btn secondary small" id="reparse-picklist">Re-extract as pick list</button> <p class="muted">Re-extraction previews the text again. Save corrections to keep changes.</p></details>
+    <p class="muted">Saving a pick list is a review record only. It will not post invoices, create debts, or change product rates automatically.</p>`);
+  const fields = isPick ? pickFields : billFields;
+  const sum = (rows,key) => rows.reduce((s,r)=>s + Math.round(Number(r[key] || 0)*1000),0)/1000;
+  function updateSummary() {
+    const products = importRows("product-review-rows",fields);
+    const invoices = isPick ? importRows("invoice-review-rows",invoiceFields) : [];
+    const gross = sum(products,"grossAmount"), net = sum(invoices,"netAmount"), cartons = sum(products,"cartons"), pieces = sum(products,"pieces");
+    const check = (id, actual) => { const raw = document.getElementById(id)?.value; return raw !== undefined && raw !== "" && Math.abs(Number(raw)-actual) > 0.0005; };
+    const mismatch = isPick ? check("printed-gross",gross)||check("printed-net",net)||check("printed-cartons",cartons)||check("printed-pieces",pieces) : check("printed-net",gross);
+    document.getElementById("review-summary").innerHTML = `<span class="pill">${products.length} product rows</span><span class="pill">Gross ${money(gross)}</span>${isPick?`<span class="pill">${cartons} cartons · ${pieces} pieces</span><span class="pill">${invoices.length} invoices · ${money(net)}</span>`:""}${mismatch?'<span class="status rejected">Totals differ from printed values</span>':''}`;
+    return mismatch;
+  }
+  editor.querySelectorAll("[data-add-row]").forEach(btn=>btn.onclick=()=>{ const body=document.getElementById(btn.dataset.addRow); body.insertAdjacentHTML("beforeend",editableImportRow(btn.dataset.addRow==="invoice-review-rows"?invoiceFields:fields)); updateSummary(); });
+  editor.onclick = event=>{ if(event.target.matches("[data-remove-row]")){ event.target.closest("tr").remove(); updateSummary(); } };
+  editor.oninput = updateSummary;
+  updateSummary();
+  document.getElementById("review-import").onsubmit = async event => {
+    event.preventDefault(); const button=event.currentTarget.querySelector('button:not([type="button"])'); button.disabled=true;
+    const value = id=>document.getElementById(id)?.value ?? "";
+    try {
+      const items = importRows("product-review-rows",fields);
+      const data = { ...parsed, items, extractedLineCount: items.length, statedTotal: value("printed-net") || null };
+      if (isPick) { data.dsrId=value("review-dsr"); data.picklistNo=value("pick-number"); data.deliveryDate=value("pick-date"); data.route=value("pick-route"); data.invoices=importRows("invoice-review-rows",invoiceFields); data.extractedLineCount=items.length+data.invoices.length; data.statedGross=value("printed-gross")||null; data.statedCartons=value("printed-cartons")===""?null:Number(value("printed-cartons")); data.statedPieces=value("printed-pieces")===""?null:Number(value("printed-pieces")); data.warnings=[]; }
+      if (isPick && value("import-status")==="ready" && (!items.length || !data.invoices.length || updateSummary())) throw new Error("Check the product and customer rows and printed totals before marking Ready.");
+      const extractedText=value("import-text");
+      const result = await api("/api/imports/"+encodeURIComponent(id),{method:"PATCH",body:{parsedData:data,extractedText,status:value("import-status"),...(isPick?{}:{shopId:value("import-shop")||null})}});
+      toast("Corrections saved"); const main=document.getElementById("import-editor").parentElement; await showScan(main); await showImport(id,{...item,...result.import,extractedText});
+    } catch(e){toast(e.message,true);button.disabled=false;}
+  };
+  document.getElementById("reparse-picklist").onclick = async event => {
+    const selected = document.getElementById(isPick?"review-dsr":"reparse-dsr")?.value;
+    if(!selected) return toast("Select a DSR first",true);
+    event.currentTarget.disabled=true;
+    try{const result=await api("/api/imports/"+encodeURIComponent(id)+"/reparse",{method:"POST",body:{kind:"picklist",dsrId:selected,text:document.getElementById("import-text").value}}); await showImport(id,result.import); toast("Re-extraction ready for review");}
+    catch(e){toast(e.message,true);event.currentTarget.disabled=false;}
+  };
+  editor.scrollIntoView({behavior:"smooth",block:"start"});
 }
+
+
 
 async function showOrders(main) {
   const [{ orders }, { shops }, { products }] = await Promise.all([api("/api/orders"), api("/api/shops"), api("/api/products")]);
@@ -345,3 +460,4 @@ async function init() {
   }
 }
 init();
+
