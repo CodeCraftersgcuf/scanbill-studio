@@ -952,37 +952,102 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
   for (const log of confirmLogs) {
     if (log.entityId && !confirmMap.has(log.entityId)) confirmMap.set(log.entityId, log);
   }
+
+  const pickGroups = new Map();
+  const manualInvoices = [];
+  for (const inv of invoices) {
+    const match = String(inv.idempotencyKey || "").match(/^picklist:([^:]+):/);
+    if (match) {
+      const importId = match[1];
+      if (!pickGroups.has(importId)) pickGroups.set(importId, []);
+      pickGroups.get(importId).push(inv);
+    } else {
+      manualInvoices.push(inv);
+    }
+  }
+
+  const importIds = [...pickGroups.keys()];
+  const imports = importIds.length
+    ? await prisma.documentImport.findMany({
+        where: { id: { in: importIds } },
+        select: { id: true, originalName: true, parsedData: true, createdAt: true },
+      })
+    : [];
+  const importMap = new Map(imports.map((imp) => [imp.id, imp]));
+
+  const entries = [];
   let totalBilled = new Prisma.Decimal(0);
   let totalReturned = new Prisma.Decimal(0);
   let confirmedNetSale = new Prisma.Decimal(0);
   let confirmedCount = 0;
-  const bills = invoices.map((inv) => {
-    const approvedReturnSum = inv.returns
-      .filter((r) => r.status === "approved")
-      .reduce((acc, r) => acc.plus(r.totalAmount), new Prisma.Decimal(0));
-    const finalNet = Prisma.Decimal.max(0, inv.netAmount.minus(approvedReturnSum));
+
+  for (const [importId, group] of pickGroups.entries()) {
+    const imp = importMap.get(importId);
+    const parsed = imp?.parsedData && typeof imp.parsedData === "object" ? imp.parsedData : {};
+    const origSum = group.reduce((acc, inv) => acc.plus(inv.netAmount), new Prisma.Decimal(0));
+    const retSum = group.reduce((acc, inv) => acc.plus(inv.returns.filter((r) => r.status === "approved").reduce((s, r) => s.plus(r.totalAmount), new Prisma.Decimal(0))), new Prisma.Decimal(0));
+    const finalNet = Prisma.Decimal.max(0, origSum.minus(retSum));
+    const allConfirmed = group.length > 0 && group.every((inv) => confirmMap.has(inv.id));
+    const latestLog = group.map((inv) => confirmMap.get(inv.id)).filter(Boolean).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0] || null;
+    const firstDsr = group.find((inv) => inv.dsr)?.dsr || (parsed.dsrName ? { id: parsed.dsrId || null, name: parsed.dsrName } : null);
+    const pickItems = Array.isArray(parsed.items)
+      ? parsed.items.map((it) => {
+          const qty = Math.max(0, Number(it.pieces || 0)) + Math.max(0, Number(it.cartons || 0));
+          const gross = Number(it.grossAmount || 0);
+          return {
+            productCode: String(it.productCode || "").trim(),
+            productName: String(it.productName || "").trim(),
+            cartons: Number(it.cartons || 0),
+            pieces: Number(it.pieces || 0),
+            grossAmount: gross.toFixed(2),
+            unitRate: qty > 0 && gross > 0 ? Number((gross / qty).toFixed(4)) : 0,
+          };
+        })
+      : [];
+    totalBilled = totalBilled.plus(origSum);
+    totalReturned = totalReturned.plus(retSum);
+    if (allConfirmed) {
+      confirmedCount += 1;
+      confirmedNetSale = confirmedNetSale.plus(finalNet);
+    }
+    entries.push({
+      entryType: "picklist",
+      id: importId,
+      reference: parsed.picklistNo || imp?.originalName || "Pick list",
+      route: parsed.route || "",
+      postedAt: group[0].postedAt,
+      dsr: firstDsr,
+      shopCount: group.length,
+      shops: group.map((inv) => ({ shopId: inv.shop.id, shopName: inv.shop.name, invoiceId: inv.id, invoiceNo: inv.invoiceNo, netAmount: inv.netAmount.toFixed(2) })),
+      pickItems,
+      originalNet: origSum.toFixed(2),
+      returnedAmount: retSum.toFixed(2),
+      finalNetAmount: finalNet.toFixed(2),
+      confirmed: allConfirmed,
+      confirmedAt: latestLog ? latestLog.createdAt : null,
+      confirmedBy: latestLog?.actor?.name || null,
+    });
+  }
+
+  for (const inv of manualInvoices) {
+    const retSum = inv.returns.filter((r) => r.status === "approved").reduce((acc, r) => acc.plus(r.totalAmount), new Prisma.Decimal(0));
+    const finalNet = Prisma.Decimal.max(0, inv.netAmount.minus(retSum));
     const log = confirmMap.get(inv.id) || null;
     const confirmed = Boolean(log);
     totalBilled = totalBilled.plus(inv.netAmount);
-    totalReturned = totalReturned.plus(approvedReturnSum);
+    totalReturned = totalReturned.plus(retSum);
     if (confirmed) {
       confirmedCount += 1;
       confirmedNetSale = confirmedNetSale.plus(finalNet);
     }
-    return {
+    entries.push({
+      entryType: "manual",
       id: inv.id,
-      invoiceNo: inv.invoiceNo,
+      reference: inv.invoiceNo,
+      shopName: inv.shop.name,
       postedAt: inv.postedAt,
-      shop: inv.shop,
       dsr: inv.dsr,
-      source: inv.idempotencyKey?.startsWith("picklist:") ? "picklist" : "manual",
-      notes: inv.notes,
-      originalNet: inv.netAmount.toFixed(2),
-      returnedAmount: approvedReturnSum.toFixed(2),
-      finalNetAmount: finalNet.toFixed(2),
-      confirmed,
-      confirmedAt: log ? log.createdAt : null,
-      confirmedBy: log?.actor?.name || null,
+      shopCount: 1,
       items: inv.items.map((item) => ({
         productId: item.productId,
         productName: item.product.name,
@@ -991,27 +1056,120 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
         unitRate: item.unitRate.toString(),
         grossAmount: item.grossAmount.toFixed(2),
       })),
-      returns: inv.returns.map((r) => ({
-        id: r.id,
-        status: r.status,
-        reason: r.reason,
-        totalAmount: r.totalAmount.toFixed(2),
-        items: r.items.map((ri) => ({ productId: ri.productId, productName: ri.product.name, quantity: ri.quantity, amount: ri.amount.toFixed(2) })),
-      })),
-    };
-  });
+      originalNet: inv.netAmount.toFixed(2),
+      returnedAmount: retSum.toFixed(2),
+      finalNetAmount: finalNet.toFixed(2),
+      confirmed,
+      confirmedAt: log ? log.createdAt : null,
+      confirmedBy: log?.actor?.name || null,
+    });
+  }
+
   res.json({
     date: pakistanDateString(from),
-    bills,
+    entries,
     summary: {
-      billCount: bills.length,
+      billCount: entries.length,
       confirmedCount,
-      pendingCount: bills.length - confirmedCount,
+      pendingCount: entries.length - confirmedCount,
       totalBilled: totalBilled.toFixed(2),
       totalReturned: totalReturned.toFixed(2),
       confirmedNetSale: confirmedNetSale.toFixed(2),
     },
   });
+}));
+
+app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    reason: z.string().trim().max(500).optional(),
+    items: z.array(z.object({
+      productId: z.string().min(1),
+      shopId: z.string().optional(),
+      quantity: z.number().int().positive().max(1_000_000),
+      amount: z.string(),
+    })).max(100).optional().default([]),
+  }).parse(req.body || {});
+  const importId = req.params.importId;
+  const shopIds = (await prisma.shop.findMany({ where: accessibleShopWhere(req.session.user), select: { id: true } })).map((s) => s.id);
+  const invoices = await prisma.invoice.findMany({
+    where: { shopId: { in: shopIds }, idempotencyKey: { startsWith: `picklist:${importId}:` } },
+    orderBy: { postedAt: "asc" },
+  });
+  if (!invoices.length) throw httpError(404, "No invoices found for this pick list");
+  const actor = req.session.user;
+  const result = await prisma.$transaction(async (tx) => {
+    const invoiceIds = invoices.map((i) => i.id);
+    const totalPickNet = invoices.reduce((acc, i) => acc.plus(i.netAmount), new Prisma.Decimal(0));
+    const existingReturns = await tx.returnRecord.aggregate({
+      where: { invoiceId: { in: invoiceIds }, status: "approved" },
+      _sum: { totalAmount: true },
+    });
+    const prevReturned = new Prisma.Decimal(existingReturns._sum.totalAmount || 0);
+    let newReturnTotal = new Prisma.Decimal(0);
+    if (input.items.length > 0) {
+      const byInvoice = new Map();
+      for (const item of input.items) {
+        const product = await tx.product.findUnique({ where: { id: item.productId }, select: { id: true } });
+        if (!product) throw httpError(400, "Selected return product was not found");
+        const lineAmount = amount(item.amount, "return item amount");
+        if (!lineAmount.greaterThan(0)) throw httpError(400, "Return item amount must be greater than zero");
+        const target = (item.shopId && invoices.find((inv) => inv.shopId === item.shopId)) || invoices[0];
+        if (!byInvoice.has(target.id)) byInvoice.set(target.id, { invoice: target, items: [], sum: new Prisma.Decimal(0) });
+        const bucket = byInvoice.get(target.id);
+        bucket.items.push({ productId: product.id, quantity: item.quantity, amount: lineAmount });
+        bucket.sum = bucket.sum.plus(lineAmount);
+        newReturnTotal = newReturnTotal.plus(lineAmount);
+      }
+      if (prevReturned.plus(newReturnTotal).greaterThan(totalPickNet)) {
+        throw httpError(400, `Return amount exceeds remaining pick list total (Rs ${Prisma.Decimal.max(0, totalPickNet.minus(prevReturned)).toFixed(2)})`);
+      }
+      for (const { invoice, items, sum } of byInvoice.values()) {
+        const createdReturn = await tx.returnRecord.create({
+          data: {
+            shopId: invoice.shopId,
+            invoiceId: invoice.id,
+            createdById: actor.id,
+            reviewedById: actor.id,
+            reviewedAt: new Date(),
+            status: "approved",
+            reason: input.reason?.trim() || "Pick list return",
+            totalAmount: sum,
+            items: { create: items },
+          },
+        });
+        await tx.shopLedger.create({
+          data: {
+            shopId: invoice.shopId,
+            referenceType: "return",
+            referenceId: createdReturn.id,
+            description: `Pick list return · ${invoice.invoiceNo}`.slice(0, 200),
+            credit: sum,
+            occurredAt: invoice.postedAt,
+          },
+        });
+      }
+    }
+    for (const inv of invoices) {
+      await audit(tx, actor.id, "invoice.confirmed", "invoice", inv.id, { invoiceNo: inv.invoiceNo, picklistImportId: importId });
+    }
+    const totalReturned = prevReturned.plus(newReturnTotal);
+    const confirmedNetAmount = Prisma.Decimal.max(0, totalPickNet.minus(totalReturned));
+    await audit(tx, actor.id, "picklist.confirmed", "document_import", importId, {
+      invoiceCount: invoices.length,
+      originalNet: totalPickNet.toFixed(2),
+      returnedAmount: totalReturned.toFixed(2),
+      confirmedNetAmount: confirmedNetAmount.toFixed(2),
+      ...(newReturnTotal.greaterThan(0) ? { newReturn: newReturnTotal.toFixed(2) } : {}),
+    });
+    return {
+      importId,
+      confirmed: true,
+      originalNet: totalPickNet.toFixed(2),
+      returnedAmount: totalReturned.toFixed(2),
+      confirmedNetAmount: confirmedNetAmount.toFixed(2),
+    };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
+  res.json(result);
 }));
 
 app.post("/api/invoices/:id/confirm-sale", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {

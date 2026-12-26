@@ -1050,26 +1050,29 @@ async function showReturns(main) {
     api("/api/invoices"),
   ]);
   const s = daily.summary;
-  const billRows = daily.bills.map((bill) => {
-    const srcBadge = bill.source === "picklist"
+  const billRows = (daily.entries || []).map((entry) => {
+    const isPick = entry.entryType === "picklist";
+    const srcBadge = isPick
       ? `<span class="status picklist">Pick list</span>`
       : `<span class="status manual">Manual</span>`;
-    const statusHtml = bill.confirmed
+    const detailText = isPick
+      ? `${entry.shopCount} ${entry.shopCount === 1 ? "shop" : "shops"}${entry.route ? ` · ${esc(entry.route)}` : ""}`
+      : esc(entry.shopName || "—");
+    const statusHtml = entry.confirmed
       ? statusBadge("cleared", "Confirmed")
       : statusBadge("pending", "Pending");
-    const retVal = Number(bill.returnedAmount || 0);
+    const retVal = Number(entry.returnedAmount || 0);
     return `<tr>
-      <td class="mono"><strong>${esc(bill.invoiceNo)}</strong></td>
-      <td>${esc(bill.shop.name)}</td>
-      <td>${esc(bill.dsr?.name || "—")}</td>
-      <td>${srcBadge}</td>
-      <td class="num">${money(bill.originalNet)}</td>
+      <td class="mono"><strong>${esc(entry.reference)}</strong></td>
+      <td>${esc(entry.dsr?.name || "—")}</td>
+      <td>${srcBadge} <span class="muted">${detailText}</span></td>
+      <td class="num">${money(entry.originalNet)}</td>
       <td class="num">${retVal > 0 ? `<span style="color:var(--red);font-weight:700">- ${money(retVal)}</span>` : "—"}</td>
-      <td class="num"><strong>${money(bill.finalNetAmount)}</strong></td>
+      <td class="num"><strong>${money(entry.finalNetAmount)}</strong></td>
       <td>${statusHtml}</td>
       <td><div class="actions">
-        ${canCollect() ? `<button class="btn secondary small" data-bill-return="${esc(bill.id)}">Edit / Return</button>` : ""}
-        ${canCollect() && !bill.confirmed ? `<button class="btn small" data-bill-confirm="${esc(bill.id)}">Confirm</button>` : ""}
+        ${canCollect() ? `<button class="btn secondary small" data-bill-return="${esc(entry.entryType)}:${esc(entry.id)}">Edit / Return</button>` : ""}
+        ${canCollect() && !entry.confirmed ? `<button class="btn small" data-bill-confirm="${esc(entry.entryType)}:${esc(entry.id)}">Confirm</button>` : ""}
       </div></td>
     </tr>`;
   });
@@ -1084,17 +1087,17 @@ async function showReturns(main) {
       <button type="button" class="btn secondary small" id="ret-today">Today</button>
       <button type="button" class="btn secondary small" id="ret-next-day" title="Next day">→</button>
     </div>
-    <input type="search" id="return-search" class="search-input" placeholder="Search shop, invoice, DSR…">
+    <input type="search" id="return-search" class="search-input" placeholder="Search pick list, bill, DSR…">
     <button class="btn" id="new-return-btn">+ New return</button>
   </div>`;
-  main.innerHTML = `${pageHead("Returns", `${selectedDate} · ${s.billCount} bills`, toolbar)}
+  main.innerHTML = `${pageHead("Returns", `${selectedDate} · ${s.billCount} ${s.billCount === 1 ? "entry" : "entries"}`, toolbar)}
     <div class="grid kpi-grid">
       <div class="kpi"><div class="kpi-label">Billed (${s.billCount})</div><div class="kpi-value mono">${money(s.totalBilled)}</div></div>
       <div class="kpi"><div class="kpi-label">Returns</div><div class="kpi-value mono">${money(s.totalReturned)}</div></div>
       <div class="kpi"><div class="kpi-label">Confirmed Net Sale</div><div class="kpi-value mono">${money(s.confirmedNetSale)}</div><div class="kpi-foot">${s.confirmedCount} confirmed</div></div>
       <div class="kpi"><div class="kpi-label">Pending Confirmation</div><div class="kpi-value mono">${s.pendingCount}</div><div class="kpi-foot">Awaiting check</div></div>
     </div>
-    <div id="daily-bills-wrap">${panel("Daily bills (Scan & manual)", table(["Invoice", "Shop", "DSR", "Source", "Billed", "Returned", "Net Sale", "Status", "Actions"], billRows, `No bills found for ${selectedDate}.`))}</div>
+    <div id="daily-bills-wrap">${panel("Daily pick lists & manual bills", table(["Pick List / Bill", "DSR", "Details", "Billed", "Returned", "Net Sale", "Status", "Actions"], billRows, `No pick lists or bills found for ${selectedDate}.`))}</div>
     <div style="height:16px"></div>
     <div id="returns-table-wrap">${panel(`Recorded returns (${returns.length})`, table(["Shop / Date", "Reason", "Items", "Amount", "Status", "Actions"], returnRows, "No return records yet."))}</div>`;
   bindSearch("return-search", document.getElementById("daily-bills-wrap"));
@@ -1105,13 +1108,23 @@ async function showReturns(main) {
   document.getElementById("ret-next-day").onclick = () => setDate(shiftDateStr(selectedDate, 1));
   document.getElementById("ret-today").onclick = () => setDate(dateInput());
 
+  const findEntry = (key) => {
+    const idx = key.indexOf(":");
+    const type = key.slice(0, idx);
+    const id = key.slice(idx + 1);
+    return (daily.entries || []).find((e) => e.entryType === type && e.id === id);
+  };
+
   main.querySelectorAll("[data-bill-confirm]").forEach((button) => button.addEventListener("click", async () => {
-    const bill = daily.bills.find((b) => b.id === button.dataset.billConfirm);
-    if (!bill) return;
+    const entry = findEntry(button.dataset.billConfirm);
+    if (!entry) return;
     button.disabled = true;
+    const url = entry.entryType === "picklist"
+      ? `/api/returns/picklist/${encodeURIComponent(entry.id)}/confirm-sale`
+      : `/api/invoices/${encodeURIComponent(entry.id)}/confirm-sale`;
     try {
-      await api(`/api/invoices/${encodeURIComponent(bill.id)}/confirm-sale`, { method: "POST", body: { items: [] } });
-      toast(`${bill.invoiceNo} confirmed (${money(bill.finalNetAmount)} added to Net Sale)`);
+      await api(url, { method: "POST", body: { items: [] } });
+      toast(`${entry.reference} confirmed (${money(entry.finalNetAmount)} added to Net Sale)`);
       renderPage();
     } catch (e) {
       toast(e.message, true);
@@ -1120,12 +1133,32 @@ async function showReturns(main) {
   }));
 
   main.querySelectorAll("[data-bill-return]").forEach((button) => button.addEventListener("click", () => {
-    const bill = daily.bills.find((b) => b.id === button.dataset.billReturn);
-    if (!bill) return;
-    const invProductIds = new Set(bill.items.map((it) => it.productId));
+    const entry = findEntry(button.dataset.billReturn);
+    if (!entry) return;
+    const isPick = entry.entryType === "picklist";
+    const bySku = new Map(products.map((p) => [String(p.sku || "").trim(), p]));
+    const featuredIds = new Set();
+    const featured = [];
+    if (isPick) {
+      for (const it of entry.pickItems || []) {
+        const prod = bySku.get(it.productCode);
+        if (prod && !featuredIds.has(prod.id)) {
+          featuredIds.add(prod.id);
+          const rate = it.unitRate > 0 ? it.unitRate : Number(prod.rates[0]?.pieceRate || 0);
+          featured.push({ id: prod.id, label: `★ ${it.productName} (${it.cartons}CS ${it.pieces}PC)`, rate });
+        }
+      }
+    } else {
+      for (const it of entry.items || []) {
+        if (!featuredIds.has(it.productId)) {
+          featuredIds.add(it.productId);
+          featured.push({ id: it.productId, label: `★ ${it.brandName} · ${it.productName} (Billed ${it.quantity})`, rate: Number(it.unitRate || 0) });
+        }
+      }
+    }
     const orderedProducts = [
-      ...bill.items.map((it) => ({ id: it.productId, label: `★ ${it.brandName} · ${it.productName} (Billed ${it.quantity})`, rate: Number(it.unitRate || 0) })),
-      ...products.filter((p) => !invProductIds.has(p.id)).map((p) => ({ id: p.id, label: `${p.brand.name} · ${p.name}`, rate: Number(p.rates[0]?.pieceRate || 0) })),
+      ...featured,
+      ...products.filter((p) => !featuredIds.has(p.id)).map((p) => ({ id: p.id, label: `${p.brand.name} · ${p.name}`, rate: Number(p.rates[0]?.pieceRate || 0) })),
     ];
     const prodOpts = `<option value="">Select item…</option>${orderedProducts.map((p) => `<option value="${esc(p.id)}" data-rate="${esc(p.rate)}">${esc(p.label)}</option>`).join("")}`;
     const lineHtml = () => `<div class="return-line-row">
@@ -1135,13 +1168,16 @@ async function showReturns(main) {
       <input type="number" min="0" step="0.01" value="0" data-ret-field="amount" aria-label="Amount">
       <button type="button" class="btn danger small" data-ret-remove title="Remove">×</button>
     </div>`;
-    const originalNet = Number(bill.originalNet || 0);
-    const prevReturned = Number(bill.returnedAmount || 0);
-    const body = openModal(`Edit & Confirm · ${bill.invoiceNo}`, `
+    const shopPicker = isPick && (entry.shops || []).length > 0
+      ? `<div class="field"><label for="ret-shop-id">Apply return to shop</label><select id="ret-shop-id" name="shopId">${entry.shops.map((sh) => `<option value="${esc(sh.shopId)}">${esc(sh.shopName)} (${esc(sh.invoiceNo)})</option>`).join("")}</select></div>`
+      : "";
+    const originalNet = Number(entry.originalNet || 0);
+    const prevReturned = Number(entry.returnedAmount || 0);
+    const body = openModal(`Edit & Confirm · ${entry.reference}`, `
       <div class="return-bill-meta">
-        <div><span>Shop</span><strong>${esc(bill.shop.name)}</strong></div>
-        <div><span>DSR</span><strong>${esc(bill.dsr?.name || "—")}</strong></div>
-        <div><span>Source</span><strong>${bill.source === "picklist" ? "Pick list" : "Manual bill"}</strong></div>
+        <div><span>${isPick ? "Pick list" : "Shop"}</span><strong>${esc(isPick ? `${entry.shopCount} shops` : entry.shopName)}</strong></div>
+        <div><span>DSR</span><strong>${esc(entry.dsr?.name || "—")}</strong></div>
+        <div><span>Source</span><strong>${isPick ? "Pick list" : "Manual bill"}</strong></div>
         <div><span>Original Net</span><strong class="mono">${money(originalNet)}</strong></div>
       </div>
       <form id="bill-confirm-form">
@@ -1151,9 +1187,12 @@ async function showReturns(main) {
         </div>
         <div class="return-lines-head"><span>Product</span><span style="text-align:right">Qty</span><span style="text-align:right">Rate (Rs)</span><span style="text-align:right">Amount (Rs)</span><span></span></div>
         <div id="ret-lines">${lineHtml()}</div>
-        ${input("Reason", "reason", "text", "Returned / unsold goods", 'maxlength="500"')}
+        <div class="form-grid">
+          ${shopPicker}
+          ${input("Reason", "reason", "text", isPick ? "Pick list return" : "Returned / unsold goods", 'maxlength="500"')}
+        </div>
         <div class="return-totals-box">
-          <div class="total-row"><span>Original bill net</span><strong class="mono">${money(originalNet)}</strong></div>
+          <div class="total-row"><span>Original total</span><strong class="mono">${money(originalNet)}</strong></div>
           ${prevReturned > 0 ? `<div class="total-row"><span>Previous returns</span><strong class="mono" style="color:var(--red)">- ${money(prevReturned)}</strong></div>` : ""}
           <div class="total-row"><span>New return total</span><strong class="mono" id="calc-new-ret" style="color:var(--red)">- Rs 0.00</strong></div>
           <div class="total-row final"><span>Final Net Sale</span><strong class="mono" id="calc-final-net">${money(Math.max(0, originalNet - prevReturned))}</strong></div>
@@ -1210,18 +1249,22 @@ async function showReturns(main) {
       event.preventDefault();
       const submitBtn = body.querySelector("#confirm-save-btn");
       submitBtn.disabled = true;
+      const targetShopId = body.querySelector("#ret-shop-id")?.value || undefined;
       const items = [];
       for (const row of linesWrap.querySelectorAll(".return-line-row")) {
         const productId = row.querySelector('[data-ret-field="productId"]').value;
         const quantity = Number(row.querySelector('[data-ret-field="quantity"]').value || 0);
         const amount = row.querySelector('[data-ret-field="amount"]').value;
         if (productId && Number(amount) > 0 && quantity > 0) {
-          items.push({ productId, quantity, amount: String(Number(amount).toFixed(2)) });
+          items.push({ productId, ...(targetShopId ? { shopId: targetShopId } : {}), quantity, amount: String(Number(amount).toFixed(2)) });
         }
       }
-      const reason = body.querySelector('[name="reason"]').value.trim() || "Returned / unsold goods";
+      const reason = body.querySelector('[name="reason"]').value.trim() || "Returned goods";
+      const url = isPick
+        ? `/api/returns/picklist/${encodeURIComponent(entry.id)}/confirm-sale`
+        : `/api/invoices/${encodeURIComponent(entry.id)}/confirm-sale`;
       try {
-        const res = await api(`/api/invoices/${encodeURIComponent(bill.id)}/confirm-sale`, { method: "POST", body: { reason, items } });
+        const res = await api(url, { method: "POST", body: { reason, items } });
         closeModal();
         toast(`Confirmed! Net Sale: ${money(res.confirmedNetAmount)}${items.length ? ` (Returned ${money(res.returnedAmount)})` : ""}`);
         renderPage();
