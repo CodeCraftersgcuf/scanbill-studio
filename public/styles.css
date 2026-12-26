@@ -1905,6 +1905,8 @@ td .actions {
   margin-top: 14px;
 }
 .compact-drop {
+  width: 100%;
+  min-width: 0;
   border: 1.5px dashed var(--line-strong);
   border-radius: 12px;
   padding: 18px;
@@ -1912,6 +1914,7 @@ td .actions {
   display: grid;
   gap: 8px;
   justify-items: start;
+  overflow-wrap: anywhere;
   transition: border-color 0.15s, background 0.15s;
 }
 .compact-drop:hover {
@@ -1919,12 +1922,16 @@ td .actions {
 }
 .compact-drop input[type="file"] {
   font-size: 12.5px;
+  width: 100%;
   max-width: 100%;
 }
 .compact-drop p {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .scan-upload-grid .field {
   margin: 0;
@@ -2007,5 +2014,134 @@ td .actions {
   }
   .modal-backdrop {
     padding: 10px;
+  }
+}
+
+/* Daily Returns Calendar Bar & Return Line Editor */
+.date-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 3px;
+}
+.date-nav input[type="date"] {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 5px 8px;
+  outline: none;
+  min-width: 138px;
+}
+.date-nav .btn.small {
+  padding: 5px 9px;
+}
+.return-bill-meta {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  background: var(--mint-soft);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.return-bill-meta div {
+  display: grid;
+  gap: 2px;
+}
+.return-bill-meta span {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.return-bill-meta strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+.return-lines-head {
+  display: grid;
+  grid-template-columns: minmax(180px, 2.2fr) 82px 104px 116px 36px;
+  gap: 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  padding: 0 2px 6px;
+}
+.return-line-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 2.2fr) 82px 104px 116px 36px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.return-line-row select,
+.return-line-row input {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 13px;
+  outline: none;
+}
+.return-line-row select:focus,
+.return-line-row input:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+}
+.return-line-row input[type="number"] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.return-totals-box {
+  background: var(--mint-soft);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-top: 14px;
+  display: grid;
+  gap: 6px;
+}
+.status.picklist {
+  background: #e6effd;
+  color: #1d4ed8;
+}
+.status.manual {
+  background: var(--mint);
+  color: var(--green-dark);
+}
+:root[data-theme="dark"] .status.picklist {
+  background: rgba(37, 99, 235, 0.25);
+  color: #93c5fd;
+}
+:root[data-theme="dark"] .status.manual {
+  background: rgba(15, 118, 110, 0.25);
+  color: #7ee2c6;
+}
+@media (max-width: 720px) {
+  .return-bill-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .return-lines-head {
+    display: none;
+  }
+  .return-line-row {
+    grid-template-columns: 1fr 1fr;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .return-line-row select {
+    grid-column: 1 / -1;
   }
 }

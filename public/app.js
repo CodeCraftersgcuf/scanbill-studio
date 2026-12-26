@@ -288,7 +288,7 @@ async function showDashboard(main) {
   const right = `<div class="toolbar"><input id="dash-from" type="date" value="${from}"><input id="dash-to" type="date" value="${to}"><button class="btn secondary small" id="dash-refresh">Apply</button></div>`;
   const performancePanels = performance ? `<div style="height:16px"></div><div class="grid two-col">${panel("Team sales", table(["Role", "Name", "Invoices", "Sales"], performance.staff.map((row) => `<tr><td>${esc(row.role)}</td><td><strong>${esc(row.name)}</strong></td><td class="num">${row.invoices}</td><td class="num">${money(row.sales)}</td></tr>`)))}${panel("Brand sales", table(["Brand", "Sales"], performance.brands.map((row) => `<tr><td><strong>${esc(row.brand)}</strong></td><td class="num">${money(row.sales)}</td></tr>`)))}${panel("Top balances", table(["Shop", "Outstanding"], performance.shops.slice(0, 15).map((row) => `<tr><td>${esc(row.name)}</td><td class="num"><strong>${money(row.outstanding)}</strong></td></tr>`)))}</div>` : "";
   main.innerHTML = `${pageHead("Overview", "", right)}<div class="grid kpi-grid">${[
-    ["Net sales", money(data.totalSales), `${data.invoiceCount} invoices`], ["Orders booked", money(data.bookedOrderValue), `${Object.values(data.orders).reduce((n, x) => n + x.count, 0)} orders`],
+    ["Net sales", money(data.totalSales), Number(data.totalReturns || 0) > 0 ? `${data.invoiceCount} invoices · -${money(data.totalReturns)} returns` : `${data.invoiceCount} invoices`], ["Orders booked", money(data.bookedOrderValue), `${Object.values(data.orders).reduce((n, x) => n + x.count, 0)} orders`],
     ["Collections", money(data.cashAndOnlineCollected), "Cleared payments"], ["Outstanding", money(data.totalOutstanding), `${data.shopCount} active shops`],
   ].map(([label, value, foot]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value mono">${esc(value)}</div><div class="kpi-foot">${esc(foot)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Orders", `<div class="pill-row">${Object.entries(data.orders).map(([key, value]) => `<span class="pill">${esc(key)} · ${value.count} · ${money(value.bookedValue)}</span>`).join("") || '<span class="muted">No orders in range.</span>'}</div>`)}${panel("Pending payments", `<div class="actions" style="justify-content:space-between"><div><div class="kpi-value" style="margin:0">${data.unverifiedPayments.count}</div><div class="kpi-foot">${money(data.unverifiedPayments.amount)} awaiting review</div></div><button class="btn secondary small" data-goto="collections">Review</button></div>`)}</div>${performancePanels}<div style="height:16px"></div>${panel("Quick actions", `<div class="actions"><button class="btn" data-goto="bill">+ Create bill</button><button class="btn secondary" data-goto="scan">Scan pick list</button><button class="btn secondary" data-goto="collections">Record payment</button></div>`)}`;
   document.getElementById("dash-refresh").onclick = () => { const start = document.getElementById("dash-from").value; const end = document.getElementById("dash-to").value; state.dashboardRange = { from: start, to: end }; renderPage(); };
@@ -1034,15 +1034,204 @@ async function showOrders(main) {
   main.querySelectorAll("[data-convert-order]").forEach((button) => button.addEventListener("click", () => { const order = orders.find((item) => item.id === button.dataset.convertOrder); state.pendingOrderId = order.id; state.preloadShopId = order.shopId; state.lines = order.items.map((item) => ({ productId: item.productId, quantity: item.quantity, cartons: Math.floor(item.quantity / item.product.piecesPerCarton), pieces: item.quantity % item.product.piecesPerCarton, unitRate: String(item.rate), discountAmount: "0" })); navigate("bill"); }));
 }
 
+function shiftDateStr(yyyyMmDd, deltaDays) {
+  const [y, m, d] = String(yyyyMmDd || dateInput()).split("-").map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return dateInput(dt);
+}
 async function showReturns(main) {
-  const [{ returns }, { shops }, { products }, { invoices }] = await Promise.all([api("/api/returns"), api("/api/shops"), api("/api/products"), api("/api/invoices")]);
-  const rows = returns.map((record) => `<tr><td><strong>${esc(record.shop.name)}</strong><div class="muted">${dateText(record.createdAt)}</div></td><td>${esc(record.reason)}</td><td>${record.items.map((item) => `${esc(item.product.brand.name)} · ${esc(item.product.name)} × ${item.quantity}`).join("<br>")}</td><td class="num">${money(record.totalAmount)}</td><td>${statusBadge(record.status)}</td><td><div class="actions">${isManager() && record.status === "pending" ? `<button class="btn small" data-return-review="${esc(record.id)}">Approve</button><button class="btn secondary small" data-edit-return="${esc(record.id)}">Edit</button><button class="btn danger small" data-return-reject="${esc(record.id)}">Reject</button>` : ""}${isManager() ? `<button class="btn danger small" data-delete-return="${esc(record.id)}">Delete</button>` : ""}</div></td></tr>`);
+  const selectedDate = state.returnsDate || dateInput();
+  state.returnsDate = selectedDate;
+  const [daily, { returns }, { shops }, { products }, { invoices }] = await Promise.all([
+    api(`/api/returns/daily?date=${encodeURIComponent(selectedDate)}`),
+    api("/api/returns"),
+    api("/api/shops"),
+    api("/api/products"),
+    api("/api/invoices"),
+  ]);
+  const s = daily.summary;
+  const billRows = daily.bills.map((bill) => {
+    const srcBadge = bill.source === "picklist"
+      ? `<span class="status picklist">Pick list</span>`
+      : `<span class="status manual">Manual</span>`;
+    const statusHtml = bill.confirmed
+      ? statusBadge("cleared", "Confirmed")
+      : statusBadge("pending", "Pending");
+    const retVal = Number(bill.returnedAmount || 0);
+    return `<tr>
+      <td class="mono"><strong>${esc(bill.invoiceNo)}</strong></td>
+      <td>${esc(bill.shop.name)}</td>
+      <td>${esc(bill.dsr?.name || "—")}</td>
+      <td>${srcBadge}</td>
+      <td class="num">${money(bill.originalNet)}</td>
+      <td class="num">${retVal > 0 ? `<span style="color:var(--red);font-weight:700">- ${money(retVal)}</span>` : "—"}</td>
+      <td class="num"><strong>${money(bill.finalNetAmount)}</strong></td>
+      <td>${statusHtml}</td>
+      <td><div class="actions">
+        ${canCollect() ? `<button class="btn secondary small" data-bill-return="${esc(bill.id)}">Edit / Return</button>` : ""}
+        ${canCollect() && !bill.confirmed ? `<button class="btn small" data-bill-confirm="${esc(bill.id)}">Confirm</button>` : ""}
+      </div></td>
+    </tr>`;
+  });
+  const returnRows = returns.map((record) => `<tr><td><strong>${esc(record.shop.name)}</strong><div class="muted">${dateText(record.createdAt)}</div></td><td>${esc(record.reason)}</td><td>${record.items.map((item) => `${esc(item.product.brand.name)} · ${esc(item.product.name)} × ${item.quantity}`).join("<br>")}</td><td class="num">${money(record.totalAmount)}</td><td>${statusBadge(record.status)}</td><td><div class="actions">${isManager() && record.status === "pending" ? `<button class="btn small" data-return-review="${esc(record.id)}">Approve</button><button class="btn secondary small" data-edit-return="${esc(record.id)}">Edit</button><button class="btn danger small" data-return-reject="${esc(record.id)}">Reject</button>` : ""}${isManager() ? `<button class="btn danger small" data-delete-return="${esc(record.id)}">Delete</button>` : ""}</div></td></tr>`);
   const shopOptions = `<option value="">Choose shop…</option>${shops.map((shop) => `<option value="${esc(shop.id)}">${esc(shop.name)}</option>`).join("")}`;
   const productOptions = `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`;
   const invoiceOptions = `<option value="">None</option>${invoices.map((invoice) => `<option value="${esc(invoice.id)}">${esc(invoice.invoiceNo)} · ${esc(invoice.shop.name)} · ${money(invoice.netAmount)}</option>`).join("")}`;
-  const toolbar = `<div class="toolbar"><input type="search" id="return-search" class="search-input" placeholder="Search shop, reason…"><button class="btn" id="new-return-btn">+ New return</button></div>`;
-  main.innerHTML = `${pageHead("Returns", `${returns.length} total`, toolbar)}<div id="returns-table-wrap">${panel("Returns", table(["Shop / Date", "Reason", "Items", "Amount", "Status", "Actions"], rows))}</div>`;
+  const toolbar = `<div class="toolbar">
+    <div class="date-nav">
+      <button type="button" class="btn secondary small" id="ret-prev-day" title="Previous day">←</button>
+      <input type="date" id="returns-date" value="${esc(selectedDate)}" aria-label="Select date">
+      <button type="button" class="btn secondary small" id="ret-today">Today</button>
+      <button type="button" class="btn secondary small" id="ret-next-day" title="Next day">→</button>
+    </div>
+    <input type="search" id="return-search" class="search-input" placeholder="Search shop, invoice, DSR…">
+    <button class="btn" id="new-return-btn">+ New return</button>
+  </div>`;
+  main.innerHTML = `${pageHead("Returns", `${selectedDate} · ${s.billCount} bills`, toolbar)}
+    <div class="grid kpi-grid">
+      <div class="kpi"><div class="kpi-label">Billed (${s.billCount})</div><div class="kpi-value mono">${money(s.totalBilled)}</div></div>
+      <div class="kpi"><div class="kpi-label">Returns</div><div class="kpi-value mono">${money(s.totalReturned)}</div></div>
+      <div class="kpi"><div class="kpi-label">Confirmed Net Sale</div><div class="kpi-value mono">${money(s.confirmedNetSale)}</div><div class="kpi-foot">${s.confirmedCount} confirmed</div></div>
+      <div class="kpi"><div class="kpi-label">Pending Confirmation</div><div class="kpi-value mono">${s.pendingCount}</div><div class="kpi-foot">Awaiting check</div></div>
+    </div>
+    <div id="daily-bills-wrap">${panel("Daily bills (Scan & manual)", table(["Invoice", "Shop", "DSR", "Source", "Billed", "Returned", "Net Sale", "Status", "Actions"], billRows, `No bills found for ${selectedDate}.`))}</div>
+    <div style="height:16px"></div>
+    <div id="returns-table-wrap">${panel(`Recorded returns (${returns.length})`, table(["Shop / Date", "Reason", "Items", "Amount", "Status", "Actions"], returnRows, "No return records yet."))}</div>`;
+  bindSearch("return-search", document.getElementById("daily-bills-wrap"));
   bindSearch("return-search", document.getElementById("returns-table-wrap"));
+  const setDate = (next) => { state.returnsDate = next || dateInput(); renderPage(); };
+  document.getElementById("returns-date").onchange = (e) => setDate(e.target.value);
+  document.getElementById("ret-prev-day").onclick = () => setDate(shiftDateStr(selectedDate, -1));
+  document.getElementById("ret-next-day").onclick = () => setDate(shiftDateStr(selectedDate, 1));
+  document.getElementById("ret-today").onclick = () => setDate(dateInput());
+
+  main.querySelectorAll("[data-bill-confirm]").forEach((button) => button.addEventListener("click", async () => {
+    const bill = daily.bills.find((b) => b.id === button.dataset.billConfirm);
+    if (!bill) return;
+    button.disabled = true;
+    try {
+      await api(`/api/invoices/${encodeURIComponent(bill.id)}/confirm-sale`, { method: "POST", body: { items: [] } });
+      toast(`${bill.invoiceNo} confirmed (${money(bill.finalNetAmount)} added to Net Sale)`);
+      renderPage();
+    } catch (e) {
+      toast(e.message, true);
+      button.disabled = false;
+    }
+  }));
+
+  main.querySelectorAll("[data-bill-return]").forEach((button) => button.addEventListener("click", () => {
+    const bill = daily.bills.find((b) => b.id === button.dataset.billReturn);
+    if (!bill) return;
+    const invProductIds = new Set(bill.items.map((it) => it.productId));
+    const orderedProducts = [
+      ...bill.items.map((it) => ({ id: it.productId, label: `★ ${it.brandName} · ${it.productName} (Billed ${it.quantity})`, rate: Number(it.unitRate || 0) })),
+      ...products.filter((p) => !invProductIds.has(p.id)).map((p) => ({ id: p.id, label: `${p.brand.name} · ${p.name}`, rate: Number(p.rates[0]?.pieceRate || 0) })),
+    ];
+    const prodOpts = `<option value="">Select item…</option>${orderedProducts.map((p) => `<option value="${esc(p.id)}" data-rate="${esc(p.rate)}">${esc(p.label)}</option>`).join("")}`;
+    const lineHtml = () => `<div class="return-line-row">
+      <select data-ret-field="productId" aria-label="Return item">${prodOpts}</select>
+      <input type="number" min="1" step="1" value="1" data-ret-field="quantity" aria-label="Qty">
+      <input type="number" min="0" step="0.01" value="0" data-ret-field="rate" aria-label="Rate">
+      <input type="number" min="0" step="0.01" value="0" data-ret-field="amount" aria-label="Amount">
+      <button type="button" class="btn danger small" data-ret-remove title="Remove">×</button>
+    </div>`;
+    const originalNet = Number(bill.originalNet || 0);
+    const prevReturned = Number(bill.returnedAmount || 0);
+    const body = openModal(`Edit & Confirm · ${bill.invoiceNo}`, `
+      <div class="return-bill-meta">
+        <div><span>Shop</span><strong>${esc(bill.shop.name)}</strong></div>
+        <div><span>DSR</span><strong>${esc(bill.dsr?.name || "—")}</strong></div>
+        <div><span>Source</span><strong>${bill.source === "picklist" ? "Pick list" : "Manual bill"}</strong></div>
+        <div><span>Original Net</span><strong class="mono">${money(originalNet)}</strong></div>
+      </div>
+      <form id="bill-confirm-form">
+        <div class="panel-head" style="margin-bottom:8px">
+          <h2 style="font-size:14px">Returned items (optional)</h2>
+          <button type="button" class="btn secondary small" id="add-ret-line">+ Add return item</button>
+        </div>
+        <div class="return-lines-head"><span>Product</span><span style="text-align:right">Qty</span><span style="text-align:right">Rate (Rs)</span><span style="text-align:right">Amount (Rs)</span><span></span></div>
+        <div id="ret-lines">${lineHtml()}</div>
+        ${input("Reason", "reason", "text", "Returned / unsold goods", 'maxlength="500"')}
+        <div class="return-totals-box">
+          <div class="total-row"><span>Original bill net</span><strong class="mono">${money(originalNet)}</strong></div>
+          ${prevReturned > 0 ? `<div class="total-row"><span>Previous returns</span><strong class="mono" style="color:var(--red)">- ${money(prevReturned)}</strong></div>` : ""}
+          <div class="total-row"><span>New return total</span><strong class="mono" id="calc-new-ret" style="color:var(--red)">- Rs 0.00</strong></div>
+          <div class="total-row final"><span>Final Net Sale</span><strong class="mono" id="calc-final-net">${money(Math.max(0, originalNet - prevReturned))}</strong></div>
+        </div>
+        <div class="actions" style="margin-top:14px;justify-content:flex-end">
+          <button type="button" class="btn secondary" data-close-modal>Cancel</button>
+          <button type="submit" class="btn" id="confirm-save-btn">Confirm & Save Net Sale</button>
+        </div>
+      </form>
+    `, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    const linesWrap = body.querySelector("#ret-lines");
+    const recalc = () => {
+      let newRet = 0;
+      linesWrap.querySelectorAll(".return-line-row").forEach((row) => {
+        const amt = Number(row.querySelector('[data-ret-field="amount"]').value || 0);
+        if (amt > 0) newRet += amt;
+      });
+      const finalNet = Math.max(0, originalNet - prevReturned - newRet);
+      body.querySelector("#calc-new-ret").textContent = `- ${money(newRet)}`;
+      body.querySelector("#calc-final-net").textContent = money(finalNet);
+      const exceeds = prevReturned + newRet > originalNet + 0.005;
+      body.querySelector("#confirm-save-btn").disabled = exceeds;
+      body.querySelector("#calc-final-net").style.color = exceeds ? "var(--red)" : "";
+    };
+    const bindRow = (row) => {
+      const prodSel = row.querySelector('[data-ret-field="productId"]');
+      const qtyEl = row.querySelector('[data-ret-field="quantity"]');
+      const rateEl = row.querySelector('[data-ret-field="rate"]');
+      const amtEl = row.querySelector('[data-ret-field="amount"]');
+      prodSel.onchange = () => {
+        const opt = prodSel.options[prodSel.selectedIndex];
+        const r = Number(opt?.dataset.rate || 0);
+        rateEl.value = r > 0 ? r.toFixed(2) : "0";
+        amtEl.value = (Number(qtyEl.value || 0) * r).toFixed(2);
+        recalc();
+      };
+      const syncAmt = () => {
+        amtEl.value = (Math.max(0, Number(qtyEl.value || 0)) * Math.max(0, Number(rateEl.value || 0))).toFixed(2);
+        recalc();
+      };
+      qtyEl.oninput = syncAmt;
+      rateEl.oninput = syncAmt;
+      amtEl.oninput = recalc;
+      row.querySelector("[data-ret-remove]").onclick = () => { row.remove(); recalc(); };
+    };
+    linesWrap.querySelectorAll(".return-line-row").forEach(bindRow);
+    body.querySelector("#add-ret-line").onclick = () => {
+      linesWrap.insertAdjacentHTML("beforeend", lineHtml());
+      bindRow(linesWrap.lastElementChild);
+    };
+    recalc();
+    body.querySelector("#bill-confirm-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const submitBtn = body.querySelector("#confirm-save-btn");
+      submitBtn.disabled = true;
+      const items = [];
+      for (const row of linesWrap.querySelectorAll(".return-line-row")) {
+        const productId = row.querySelector('[data-ret-field="productId"]').value;
+        const quantity = Number(row.querySelector('[data-ret-field="quantity"]').value || 0);
+        const amount = row.querySelector('[data-ret-field="amount"]').value;
+        if (productId && Number(amount) > 0 && quantity > 0) {
+          items.push({ productId, quantity, amount: String(Number(amount).toFixed(2)) });
+        }
+      }
+      const reason = body.querySelector('[name="reason"]').value.trim() || "Returned / unsold goods";
+      try {
+        const res = await api(`/api/invoices/${encodeURIComponent(bill.id)}/confirm-sale`, { method: "POST", body: { reason, items } });
+        closeModal();
+        toast(`Confirmed! Net Sale: ${money(res.confirmedNetAmount)}${items.length ? ` (Returned ${money(res.returnedAmount)})` : ""}`);
+        renderPage();
+      } catch (e) {
+        toast(e.message, true);
+        submitBtn.disabled = false;
+      }
+    };
+  }));
+
   document.getElementById("new-return-btn").onclick = () => {
     const body = openModal("Submit return", `<form id="return-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Invoice (optional)", "invoiceId", invoiceOptions)}${select("Product", "productId", productOptions, true)}${input("Quantity", "quantity", "number", "1", 'min="1" required')}${input("Amount (Rs)", "amount", "number", "", 'min="0.01" step="0.01" required')}${input("Reason", "reason", "text", "", 'required maxlength="500"')}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Submit</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
     body.querySelector("[data-close-modal]").onclick = closeModal;

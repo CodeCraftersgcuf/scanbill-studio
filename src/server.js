@@ -198,15 +198,29 @@ app.get("/api/dashboard", requireAuth, asyncRoute(async (req, res) => {
   const scopedShopIds = (await prisma.shop.findMany({ where: shopScopeForUser(req.session.user), select: { id: true } })).map((shop) => shop.id);
   const where = { shopId: { in: scopedShopIds }, postedAt: { gte: from, lte: to } };
   const invoices = await prisma.invoice.findMany({ where, select: { netAmount: true, grossAmount: true } });
+  const approvedReturns = await prisma.returnRecord.aggregate({
+    where: {
+      shopId: { in: scopedShopIds },
+      status: "approved",
+      OR: [
+        { invoice: { postedAt: { gte: from, lte: to } } },
+        { invoiceId: null, createdAt: { gte: from, lte: to } },
+      ],
+    },
+    _sum: { totalAmount: true },
+  });
   const cleared = await prisma.payment.aggregate({ where: { shopId: { in: scopedShopIds }, status: "cleared", clearedAt: { gte: from, lte: to } }, _sum: { amount: true } });
   const pendingPayments = await prisma.payment.aggregate({ where: { shopId: { in: scopedShopIds }, status: { in: ["pending", "under_review"] } }, _sum: { amount: true }, _count: { _all: true } });
   const orders = await prisma.order.groupBy({ by: ["status"], where: { shopId: { in: scopedShopIds }, createdAt: { gte: from, lte: to } }, _count: { _all: true }, _sum: { bookedValue: true } });
   const ledgerRows = await prisma.shopLedger.aggregate({ where: { shopId: { in: scopedShopIds } }, _sum: { debit: true, credit: true } });
   const sum = (items, key) => items.reduce((value, item) => value.plus(item[key]), new Prisma.Decimal(0)).toFixed(2);
+  const totalInvoiced = sum(invoices, "netAmount");
+  const totalReturns = new Prisma.Decimal(approvedReturns._sum.totalAmount || 0);
+  const totalSales = Prisma.Decimal.max(0, new Prisma.Decimal(totalInvoiced).minus(totalReturns)).toFixed(2);
   const orderRows = Object.fromEntries(orders.map((item) => [item.status, { count: item._count._all, bookedValue: String(item._sum.bookedValue || 0) }]));
   const totalOutstanding = new Prisma.Decimal(ledgerRows._sum.debit || 0).minus(ledgerRows._sum.credit || 0);
   res.json({
-    from: from.toISOString(), to: to.toISOString(), totalSales: sum(invoices, "netAmount"), totalInvoiced: sum(invoices, "netAmount"), invoiceCount: invoices.length,
+    from: from.toISOString(), to: to.toISOString(), totalSales, totalInvoiced, totalReturns: totalReturns.toFixed(2), invoiceCount: invoices.length,
     bookedOrderValue: Object.values(orderRows).reduce((v, item) => v.plus(item.bookedValue), new Prisma.Decimal(0)).toFixed(2),
     orders: orderRows, cashAndOnlineCollected: String(cleared._sum.amount || 0), unverifiedPayments: { count: pendingPayments._count._all, amount: String(pendingPayments._sum.amount || 0) },
     totalOutstanding: totalOutstanding.toFixed(2), shopCount: scopedShopIds.length,
@@ -906,6 +920,176 @@ app.delete("/api/returns/:id", requireAuth, requireRole("owner", "admin"), async
     await audit(tx, req.session.user.id, "return.deleted", "return", existing.id, { totalAmount: existing.totalAmount.toString(), status: existing.status });
   });
   res.json({ message: existing.status === "approved" ? "Approved return deleted and reversed from shop ledger." : "Return deleted." });
+}));
+
+app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
+  const dateStr = req.query.date ? String(req.query.date) : pakistanDateString();
+  const from = parseDate(dateStr, "date");
+  const to = parseDate(dateStr, "date", true);
+  const shopIds = (await prisma.shop.findMany({ where: accessibleShopWhere(req.session.user), select: { id: true } })).map((s) => s.id);
+  const invoices = await prisma.invoice.findMany({
+    where: { shopId: { in: shopIds }, postedAt: { gte: from, lte: to } },
+    include: {
+      shop: { select: { id: true, name: true } },
+      dsr: { select: { id: true, name: true } },
+      items: { include: { product: { include: { brand: true } } } },
+      returns: {
+        where: { status: { in: ["pending", "approved"] } },
+        include: { items: { include: { product: true } } },
+      },
+    },
+    orderBy: [{ postedAt: "desc" }, { id: "desc" }],
+  });
+  const invoiceIds = invoices.map((i) => i.id);
+  const confirmLogs = invoiceIds.length
+    ? await prisma.auditLog.findMany({
+        where: { action: "invoice.confirmed", entityType: "invoice", entityId: { in: invoiceIds } },
+        orderBy: { createdAt: "desc" },
+        include: { actor: { select: { name: true } } },
+      })
+    : [];
+  const confirmMap = new Map();
+  for (const log of confirmLogs) {
+    if (log.entityId && !confirmMap.has(log.entityId)) confirmMap.set(log.entityId, log);
+  }
+  let totalBilled = new Prisma.Decimal(0);
+  let totalReturned = new Prisma.Decimal(0);
+  let confirmedNetSale = new Prisma.Decimal(0);
+  let confirmedCount = 0;
+  const bills = invoices.map((inv) => {
+    const approvedReturnSum = inv.returns
+      .filter((r) => r.status === "approved")
+      .reduce((acc, r) => acc.plus(r.totalAmount), new Prisma.Decimal(0));
+    const finalNet = Prisma.Decimal.max(0, inv.netAmount.minus(approvedReturnSum));
+    const log = confirmMap.get(inv.id) || null;
+    const confirmed = Boolean(log);
+    totalBilled = totalBilled.plus(inv.netAmount);
+    totalReturned = totalReturned.plus(approvedReturnSum);
+    if (confirmed) {
+      confirmedCount += 1;
+      confirmedNetSale = confirmedNetSale.plus(finalNet);
+    }
+    return {
+      id: inv.id,
+      invoiceNo: inv.invoiceNo,
+      postedAt: inv.postedAt,
+      shop: inv.shop,
+      dsr: inv.dsr,
+      source: inv.idempotencyKey?.startsWith("picklist:") ? "picklist" : "manual",
+      notes: inv.notes,
+      originalNet: inv.netAmount.toFixed(2),
+      returnedAmount: approvedReturnSum.toFixed(2),
+      finalNetAmount: finalNet.toFixed(2),
+      confirmed,
+      confirmedAt: log ? log.createdAt : null,
+      confirmedBy: log?.actor?.name || null,
+      items: inv.items.map((item) => ({
+        productId: item.productId,
+        productName: item.product.name,
+        brandName: item.product.brand.name,
+        quantity: item.quantity,
+        unitRate: item.unitRate.toString(),
+        grossAmount: item.grossAmount.toFixed(2),
+      })),
+      returns: inv.returns.map((r) => ({
+        id: r.id,
+        status: r.status,
+        reason: r.reason,
+        totalAmount: r.totalAmount.toFixed(2),
+        items: r.items.map((ri) => ({ productId: ri.productId, productName: ri.product.name, quantity: ri.quantity, amount: ri.amount.toFixed(2) })),
+      })),
+    };
+  });
+  res.json({
+    date: pakistanDateString(from),
+    bills,
+    summary: {
+      billCount: bills.length,
+      confirmedCount,
+      pendingCount: bills.length - confirmedCount,
+      totalBilled: totalBilled.toFixed(2),
+      totalReturned: totalReturned.toFixed(2),
+      confirmedNetSale: confirmedNetSale.toFixed(2),
+    },
+  });
+}));
+
+app.post("/api/invoices/:id/confirm-sale", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    reason: z.string().trim().max(500).optional(),
+    items: z.array(z.object({
+      productId: z.string().min(1),
+      quantity: z.number().int().positive().max(1_000_000),
+      amount: z.string(),
+    })).max(100).optional().default([]),
+  }).parse(req.body || {});
+  const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+  if (!invoice || !(await prisma.shop.findFirst({ where: { id: invoice.shopId, ...accessibleShopWhere(req.session.user) } }))) {
+    throw httpError(404, "Invoice not found");
+  }
+  const actor = req.session.user;
+  const result = await prisma.$transaction(async (tx) => {
+    const existingReturns = await tx.returnRecord.aggregate({
+      where: { invoiceId: invoice.id, status: "approved" },
+      _sum: { totalAmount: true },
+    });
+    const prevReturned = new Prisma.Decimal(existingReturns._sum.totalAmount || 0);
+    let newReturnTotal = new Prisma.Decimal(0);
+    if (input.items.length > 0) {
+      const validated = [];
+      for (const item of input.items) {
+        const product = await tx.product.findUnique({ where: { id: item.productId }, select: { id: true } });
+        if (!product) throw httpError(400, "Selected return product was not found");
+        const lineAmount = amount(item.amount, "return item amount");
+        if (!lineAmount.greaterThan(0)) throw httpError(400, "Return item amount must be greater than zero");
+        newReturnTotal = newReturnTotal.plus(lineAmount);
+        validated.push({ productId: product.id, quantity: item.quantity, amount: lineAmount });
+      }
+      if (prevReturned.plus(newReturnTotal).greaterThan(invoice.netAmount)) {
+        throw httpError(400, `Return amount exceeds remaining bill balance (Rs ${Prisma.Decimal.max(0, invoice.netAmount.minus(prevReturned)).toFixed(2)})`);
+      }
+      const createdReturn = await tx.returnRecord.create({
+        data: {
+          shopId: invoice.shopId,
+          invoiceId: invoice.id,
+          createdById: actor.id,
+          reviewedById: actor.id,
+          reviewedAt: new Date(),
+          status: "approved",
+          reason: input.reason?.trim() || "Returned goods on bill confirmation",
+          totalAmount: newReturnTotal,
+          items: { create: validated },
+        },
+      });
+      await tx.shopLedger.create({
+        data: {
+          shopId: invoice.shopId,
+          referenceType: "return",
+          referenceId: createdReturn.id,
+          description: `Return · ${invoice.invoiceNo}`.slice(0, 200),
+          credit: newReturnTotal,
+          occurredAt: invoice.postedAt,
+        },
+      });
+    }
+    const totalReturned = prevReturned.plus(newReturnTotal);
+    const confirmedNetAmount = Prisma.Decimal.max(0, invoice.netAmount.minus(totalReturned));
+    await audit(tx, actor.id, "invoice.confirmed", "invoice", invoice.id, {
+      invoiceNo: invoice.invoiceNo,
+      originalNet: invoice.netAmount.toFixed(2),
+      returnedAmount: totalReturned.toFixed(2),
+      confirmedNetAmount: confirmedNetAmount.toFixed(2),
+      ...(newReturnTotal.greaterThan(0) ? { newReturn: newReturnTotal.toFixed(2) } : {}),
+    });
+    return {
+      invoiceId: invoice.id,
+      confirmed: true,
+      originalNet: invoice.netAmount.toFixed(2),
+      returnedAmount: totalReturned.toFixed(2),
+      confirmedNetAmount: confirmedNetAmount.toFixed(2),
+    };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  res.json(result);
 }));
 
 async function importDsr(actor, id) {
