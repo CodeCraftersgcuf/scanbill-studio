@@ -224,9 +224,9 @@ app.get("/api/dashboard/performance", requireAuth, requireRole("owner", "admin")
     }
   }
   res.json({
-    staff: [...staff.values()].map((row) => ({ ...row, sales: row.sales.toFixed(2) })).sort((a, b) => b.sales.localeCompare(a.sales, undefined, { numeric: true })),
-    brands: [...brands.values()].map((row) => ({ brand: row.brand, sales: row.sales.toFixed(2) })).sort((a, b) => b.sales.localeCompare(a.sales, undefined, { numeric: true })),
-    shops: shops.map((shop) => ({ id: shop.id, name: shop.name, outstanding: shop.ledger.reduce((sum, entry) => sum.plus(entry.debit).minus(entry.credit), new Prisma.Decimal(0)).toFixed(2) })).sort((a, b) => b.outstanding.localeCompare(a.outstanding, undefined, { numeric: true })),
+    staff: [...staff.values()].map((row) => ({ ...row, sales: row.sales.toFixed(2) })).sort((a, b) => Number(b.sales) - Number(a.sales)),
+    brands: [...brands.values()].map((row) => ({ brand: row.brand, sales: row.sales.toFixed(2) })).sort((a, b) => Number(b.sales) - Number(a.sales)),
+    shops: shops.map((shop) => ({ id: shop.id, name: shop.name, outstanding: shop.ledger.reduce((sum, entry) => sum.plus(entry.debit).minus(entry.credit), new Prisma.Decimal(0)).toFixed(2) })).sort((a, b) => Number(b.outstanding) - Number(a.outstanding)),
   });
 }));
 
@@ -259,6 +259,31 @@ app.patch("/api/users/:id", requireAuth, requireRole("owner", "admin"), asyncRou
   });
   res.json({ user: updated });
 }));
+app.delete("/api/users/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.user.findUnique({ where: { id: req.params.id } });
+  if (!existing || existing.role === "owner") throw httpError(404, "Staff account not found");
+  const [invCount, ordCount, payCount, impCount, retCount, pickCount] = await Promise.all([
+    prisma.invoice.count({ where: { createdById: existing.id } }),
+    prisma.order.count({ where: { bookedById: existing.id } }),
+    prisma.payment.count({ where: { createdById: existing.id } }),
+    prisma.documentImport.count({ where: { createdById: existing.id } }),
+    prisma.returnRecord.count({ where: { createdById: existing.id } }),
+    prisma.pickList.count({ where: { createdById: existing.id } }),
+  ]);
+  const linked = invCount + ordCount + payCount + impCount + retCount + pickCount;
+  if (linked > 0) {
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: existing.id }, data: { active: false } });
+      await audit(tx, req.session.user.id, "user.deactivated", "user", existing.id, { name: existing.name, reason: "has_linked_records", linked });
+    });
+    return res.json({ mode: "deactivated", message: `${existing.name} has ${linked} linked records and was deactivated instead of permanently deleted.` });
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.user.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "user.deleted", "user", existing.id, { name: existing.name, role: existing.role });
+  });
+  res.json({ mode: "deleted", message: `${existing.name} was deleted.` });
+}));
 
 app.get("/api/shops", requireAuth, asyncRoute(async (req, res) => {
   const shops = await prisma.shop.findMany({ where: { ...accessibleShopWhere(req.session.user), active: req.query.includeInactive === "true" ? undefined : true }, include: { assignedDsr: { select: { id: true, name: true } }, orderBooker: { select: { id: true, name: true } } }, orderBy: { name: "asc" } });
@@ -288,6 +313,31 @@ app.patch("/api/shops/:id", requireAuth, requireRole("owner", "admin", "cashier"
   if (input.orderBookerId && !(await prisma.user.findFirst({ where: { id: input.orderBookerId, role: "order_booker", active: true }, select: { id: true } }))) throw httpError(400, "Assigned order booker is not an active order booker account");
   const shop = await prisma.$transaction(async (tx) => { const updated = await tx.shop.update({ where: { id: req.params.id }, data }); await audit(tx, req.session.user.id, "shop.updated", "shop", updated.id, { fields: Object.keys(input) }); return updated; });
   res.json({ shop });
+}));
+app.delete("/api/shops/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.shop.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Shop not found");
+  const [invCount, ordCount, payCount, retCount, pickCount] = await Promise.all([
+    prisma.invoice.count({ where: { shopId: existing.id } }),
+    prisma.order.count({ where: { shopId: existing.id } }),
+    prisma.payment.count({ where: { shopId: existing.id } }),
+    prisma.returnRecord.count({ where: { shopId: existing.id } }),
+    prisma.pickList.count({ where: { shopId: existing.id } }),
+  ]);
+  const linked = invCount + ordCount + payCount + retCount + pickCount;
+  if (linked > 0) {
+    await prisma.$transaction(async (tx) => {
+      await tx.shop.update({ where: { id: existing.id }, data: { active: false } });
+      await audit(tx, req.session.user.id, "shop.deactivated", "shop", existing.id, { name: existing.name, linked });
+    });
+    return res.json({ mode: "deactivated", message: `${existing.name} has ${linked} linked transactions and was archived (marked inactive).` });
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.shopLedger.deleteMany({ where: { shopId: existing.id } });
+    await tx.shop.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "shop.deleted", "shop", existing.id, { name: existing.name });
+  });
+  res.json({ mode: "deleted", message: `${existing.name} was deleted.` });
 }));
 app.get("/api/shops/:id", requireAuth, asyncRoute(async (req, res) => {
   const shop = await assertShopAccess(req.session.user, req.params.id);
@@ -359,6 +409,29 @@ app.patch("/api/products/:id", requireAuth, requireRole("owner", "admin"), async
   });
   res.json({ product });
 }));
+app.delete("/api/products/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.product.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Product not found");
+  const [invItems, ordItems, retItems, pickItems] = await Promise.all([
+    prisma.invoiceItem.count({ where: { productId: existing.id } }),
+    prisma.orderItem.count({ where: { productId: existing.id } }),
+    prisma.returnItem.count({ where: { productId: existing.id } }),
+    prisma.pickListItem.count({ where: { productId: existing.id } }),
+  ]);
+  const linked = invItems + ordItems + retItems + pickItems;
+  if (linked > 0) {
+    await prisma.$transaction(async (tx) => {
+      await tx.product.update({ where: { id: existing.id }, data: { active: false } });
+      await audit(tx, req.session.user.id, "product.deactivated", "product", existing.id, { name: existing.name, sku: existing.sku, linked });
+    });
+    return res.json({ mode: "deactivated", message: `${existing.name} is used in ${linked} line items and was archived.` });
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.product.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "product.deleted", "product", existing.id, { name: existing.name, sku: existing.sku });
+  });
+  res.json({ mode: "deleted", message: `${existing.name} was deleted.` });
+}));
 app.get("/api/schemes", requireAuth, asyncRoute(async (req, res) => {
   const schemes = await prisma.scheme.findMany({ where: { active: true }, include: { products: { include: { product: true } } }, orderBy: { name: "asc" } });
   if (!req.query.shopId) return res.json({ schemes });
@@ -372,6 +445,23 @@ app.post("/api/schemes", requireAuth, requireRole("owner", "admin"), asyncRoute(
   const scheme = await prisma.scheme.create({ data: { name: input.name, description: optionalText(input.description, 400), products: { create: input.productRules.map((rule) => ({ productId: rule.productId, freePieces: rule.freePieces, discountPercent: amount(rule.discountPercent, "scheme discount") })) } }, include: { products: true } });
   await audit(prisma, req.session.user.id, "scheme.created", "scheme", scheme.id);
   res.status(201).json({ scheme });
+}));
+app.delete("/api/schemes/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.scheme.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Scheme not found");
+  const used = await prisma.invoiceItem.count({ where: { schemeId: existing.id } });
+  if (used > 0) {
+    await prisma.$transaction(async (tx) => {
+      await tx.scheme.update({ where: { id: existing.id }, data: { active: false } });
+      await audit(tx, req.session.user.id, "scheme.deactivated", "scheme", existing.id, { name: existing.name, used });
+    });
+    return res.json({ mode: "deactivated", message: `Scheme ${existing.name} is used on ${used} invoice lines and was deactivated.` });
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.scheme.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "scheme.deleted", "scheme", existing.id, { name: existing.name });
+  });
+  res.json({ mode: "deleted", message: `Scheme ${existing.name} deleted.` });
 }));
 app.put("/api/shops/:shopId/schemes/:schemeId", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
   await assertShopAccess(req.session.user, req.params.shopId);
@@ -414,6 +504,17 @@ app.patch("/api/orders/:id/status", requireAuth, requireRole("owner", "admin", "
   const updated = await prisma.order.update({ where: { id: order.id }, data: { status: input.status } });
   await audit(prisma, req.session.user.id, "order.status.changed", "order", updated.id, { status: input.status });
   res.json({ order: updated });
+}));
+app.delete("/api/orders/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.order.findUnique({ where: { id: req.params.id }, include: { invoice: { select: { id: true } }, pickList: { select: { id: true } } } });
+  if (!existing) throw httpError(404, "Order not found");
+  if (existing.status === "invoiced" || existing.invoice) throw httpError(409, "Cannot delete an invoiced order");
+  await prisma.$transaction(async (tx) => {
+    if (existing.pickList) await tx.pickList.delete({ where: { id: existing.pickList.id } });
+    await tx.order.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "order.deleted", "order", existing.id, { bookedValue: existing.bookedValue.toString() });
+  });
+  res.json({ message: "Order deleted." });
 }));
 app.get("/api/pick-lists", requireAuth, asyncRoute(async (req, res) => {
   const shopIds = (await prisma.shop.findMany({ where: accessibleShopWhere(req.session.user), select: { id: true } })).map((s) => s.id);
@@ -509,8 +610,51 @@ async function createInvoice({ actor, shopId, customShop, lines, taxPercent, dis
 
 app.get("/api/invoices", requireAuth, asyncRoute(async (req, res) => {
   const shopIds = (await prisma.shop.findMany({ where: accessibleShopWhere(req.session.user), select: { id: true } })).map((s) => s.id);
-  const invoices = await prisma.invoice.findMany({ where: { shopId: { in: shopIds }, ...(req.query.dsrId ? { dsrId: String(req.query.dsrId) } : {}), ...(req.query.orderBookerId ? { orderBookerId: String(req.query.orderBookerId) } : {}) }, include: { shop: { select: { id: true, name: true } }, items: { include: { product: { include: { brand: true } } } } }, orderBy: { postedAt: "desc" }, take: 200 });
+  const invoices = await prisma.invoice.findMany({ where: { shopId: { in: shopIds }, ...(req.query.dsrId ? { dsrId: String(req.query.dsrId) } : {}), ...(req.query.orderBookerId ? { orderBookerId: String(req.query.orderBookerId) } : {}) }, include: { shop: { select: { id: true, name: true } }, dsr: { select: { id: true, name: true } }, items: { include: { product: { include: { brand: true } } } } }, orderBy: { postedAt: "desc" }, take: 200 });
   res.json({ invoices });
+}));
+app.patch("/api/invoices/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const input = z.object({ notes: z.string().max(500).nullable().optional(), postedAt: z.string().optional(), dsrId: z.string().nullable().optional() }).parse(req.body);
+  const existing = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Invoice not found");
+  if (input.dsrId && !(await prisma.user.findFirst({ where: { id: input.dsrId, role: "dsr", active: true }, select: { id: true } }))) throw httpError(400, "Assigned DSR is not an active DSR account");
+  const nextPostedAt = input.postedAt ? parseDate(input.postedAt, "invoice date") : undefined;
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.invoice.update({
+      where: { id: existing.id },
+      data: {
+        notes: input.notes === undefined ? undefined : optionalText(input.notes, 500),
+        dsrId: input.dsrId === undefined ? undefined : input.dsrId,
+        postedAt: nextPostedAt,
+      },
+    });
+    if (nextPostedAt) {
+      await tx.shopLedger.updateMany({
+        where: { shopId: existing.shopId, referenceType: "invoice", referenceId: existing.id },
+        data: { occurredAt: nextPostedAt },
+      });
+    }
+    await audit(tx, req.session.user.id, "invoice.updated", "invoice", row.id, { invoiceNo: existing.invoiceNo, fields: Object.keys(input) });
+    return row;
+  });
+  res.json({ invoice: updated });
+}));
+app.delete("/api/invoices/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Invoice not found");
+  const [clearedPayments, approvedReturns] = await Promise.all([
+    prisma.payment.count({ where: { invoiceId: existing.id, status: "cleared" } }),
+    prisma.returnRecord.count({ where: { invoiceId: existing.id, status: "approved" } }),
+  ]);
+  if (clearedPayments > 0 || approvedReturns > 0) throw httpError(409, "Cannot delete an invoice with cleared payments or approved returns. Remove or reverse those first.");
+  await prisma.$transaction(async (tx) => {
+    await tx.shopLedger.deleteMany({ where: { shopId: existing.shopId, referenceType: "invoice", referenceId: existing.id } });
+    await tx.invoiceItem.deleteMany({ where: { invoiceId: existing.id } });
+    await tx.invoice.delete({ where: { id: existing.id } });
+    if (existing.orderId) await tx.order.update({ where: { id: existing.orderId }, data: { status: "picked" } }).catch(() => {});
+    await audit(tx, req.session.user.id, "invoice.deleted", "invoice", existing.id, { invoiceNo: existing.invoiceNo, netAmount: existing.netAmount.toString() });
+  });
+  res.json({ message: `Invoice ${existing.invoiceNo} deleted and reversed from shop ledger.` });
 }));
 app.post("/api/invoices", requireAuth, requireRole("owner", "admin", "order_booker", "dsr", "cashier"), asyncRoute(async (req, res) => {
   const input = z.object({ shopId: z.string().optional(), customShop: z.object({ name: z.string(), ownerName: z.string().optional(), phone: z.string().optional(), address: z.string().optional(), assignedDsrId: z.string().optional(), orderBookerId: z.string().optional() }).optional(), lines: z.array(z.object({ productId: z.string(), quantity: z.number().int().positive(), cartons: z.number().int().min(0).optional(), pieces: z.number().int().min(0).optional(), unitRate: z.string().optional(), discountAmount: z.string().optional(), schemeEnabled: z.boolean().optional(), schemeId: z.string().optional() })).min(1).max(200), taxPercent: z.string().optional().default("0"), discountAmount: z.string().optional().default("0"), orderId: z.string().optional(), notes: z.string().max(500).optional(), idempotencyKey: z.string().max(100).optional() }).parse(req.body);
@@ -583,6 +727,21 @@ app.patch("/api/payments/:id/review", requireAuth, requireRole("owner", "admin")
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   res.json({ payment });
 }));
+app.delete("/api/payments/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { proof: true } });
+  if (!existing) throw httpError(404, "Payment not found");
+  await prisma.$transaction(async (tx) => {
+    if (existing.status === "cleared") {
+      await tx.shopLedger.deleteMany({ where: { shopId: existing.shopId, referenceType: "payment", referenceId: existing.id } });
+    }
+    await tx.payment.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "payment.deleted", "payment", existing.id, { amount: existing.amount.toString(), status: existing.status, method: existing.method });
+  });
+  if (existing.proof?.filePath && isSafeFilePath(existing.proof.filePath)) {
+    await unlink(existing.proof.filePath).catch(() => {});
+  }
+  res.json({ message: existing.status === "cleared" ? "Cleared payment deleted and reversed from shop ledger." : "Payment deleted." });
+}));
 app.get("/api/payments/:id/proof", requireAuth, asyncRoute(async (req, res) => {
   const proof = await prisma.paymentProof.findUnique({ where: { paymentId: req.params.id }, include: { payment: { select: { shopId: true } } } });
   if (!proof || !(await prisma.shop.findFirst({ where: { id: proof.payment.shopId, ...accessibleShopWhere(req.session.user) } }))) throw httpError(404, "Payment proof not found");
@@ -627,6 +786,18 @@ app.patch("/api/returns/:id/review", requireAuth, requireRole("owner", "admin"),
     return updated;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   res.json({ return: record });
+}));
+app.delete("/api/returns/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.returnRecord.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Return not found");
+  await prisma.$transaction(async (tx) => {
+    if (existing.status === "approved") {
+      await tx.shopLedger.deleteMany({ where: { shopId: existing.shopId, referenceType: "return", referenceId: existing.id } });
+    }
+    await tx.returnRecord.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "return.deleted", "return", existing.id, { totalAmount: existing.totalAmount.toString(), status: existing.status });
+  });
+  res.json({ message: existing.status === "approved" ? "Approved return deleted and reversed from shop ledger." : "Return deleted." });
 }));
 
 async function importDsr(actor, id) {
@@ -893,6 +1064,18 @@ app.get("/api/imports/:id/file", requireAuth, asyncRoute(async (req, res) => {
   if (!item || (item.createdById !== req.session.user.id && !["owner", "admin"].includes(req.session.user.role))) throw httpError(404, "Import not found");
   if (!isSafeFilePath(item.storagePath)) throw httpError(500, "Stored file path is invalid");
   res.type(item.mimeType).setHeader("Content-Disposition", `inline; filename="${basename(item.originalName).replaceAll('"', "")}"`).sendFile(item.storagePath);
+}));
+app.delete("/api/imports/:id", requireAuth, asyncRoute(async (req, res) => {
+  const existing = await prisma.documentImport.findUnique({ where: { id: req.params.id } });
+  if (!existing || !canReadImport(req.session.user, existing)) throw httpError(404, "Import not found");
+  await prisma.$transaction(async (tx) => {
+    await tx.documentImport.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "document.deleted", "document_import", existing.id, { originalName: existing.originalName, status: existing.status });
+  });
+  if (existing.storagePath && isSafeFilePath(existing.storagePath)) {
+    await unlink(existing.storagePath).catch(() => {});
+  }
+  res.json({ message: `Import "${existing.originalName}" deleted.` });
 }));
 
 async function reportData(req) {
