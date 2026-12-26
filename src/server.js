@@ -727,7 +727,7 @@ app.post("/api/imports/:id/reparse", requireAuth, asyncRoute(async (req, res) =>
   res.json({ import: { ...importView(item), extractedText: input.text || item.extractedText, parsedData } });
 }));
 app.patch("/api/imports/:id", requireAuth, asyncRoute(async (req, res) => {
-  const input = z.object({ shopId: z.string().nullable().optional(), extractedText: z.string().max(100000).optional(), parsedData: z.unknown().optional(), status: z.enum(["review", "ready", "used", "rejected"]).optional() }).parse(req.body);
+  const input = z.object({ shopId: z.string().nullable().optional(), extractedText: z.string().max(100000).optional(), parsedData: z.unknown().optional(), status: z.enum(["review", "ready", "used", "finalized", "rejected"]).optional() }).parse(req.body);
   const existing = await prisma.documentImport.findUnique({ where: { id: req.params.id } });
   if (!existing || (existing.createdById !== req.session.user.id && !["owner", "admin"].includes(req.session.user.role))) throw httpError(404, "Import not found");
   if (input.shopId) await assertShopAccess(req.session.user, input.shopId);
@@ -739,6 +739,154 @@ app.patch("/api/imports/:id", requireAuth, asyncRoute(async (req, res) => {
   const updated = await prisma.documentImport.update({ where: { id: existing.id }, data: { shopId: input.shopId === undefined ? undefined : input.shopId, extractedText: input.extractedText, parsedData: input.parsedData === undefined ? undefined : input.parsedData, status: input.status } });
   await audit(prisma, req.session.user.id, "document.reviewed", "document_import", updated.id, { status: updated.status });
   res.json({ import: { id: updated.id, shopId: updated.shopId, parsedData: updated.parsedData, status: updated.status } });
+}));
+function parsePickListDeliveryDate(raw) {
+  const text = String(raw || "").trim();
+  const dmy = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  if (dmy) {
+    const year = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+    const parsed = new Date(`${year}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}T12:00:00+05:00`);
+    if (Number.isFinite(+parsed)) return parsed;
+  }
+  const iso = text.match(/^\d{4}-\d{2}-\d{2}$/);
+  if (iso) {
+    const parsed = new Date(`${text}T12:00:00+05:00`);
+    if (Number.isFinite(+parsed)) return parsed;
+  }
+  return new Date();
+}
+function inferBrandName(description) {
+  const upper = String(description || "").trim().toUpperCase();
+  if (upper.startsWith("BB SUPREME")) return "BB Supreme";
+  if (upper.startsWith("LIPTON") || upper.startsWith("LYL")) return "Lipton";
+  if (upper.startsWith("SUPREME")) return "Supreme";
+  const firstWord = String(description || "").trim().split(/\s+/)[0];
+  return firstWord && firstWord.length >= 2 ? firstWord.slice(0, 60) : "General";
+}
+app.post("/api/imports/:id/finalize", requireAuth, requireRole("owner", "admin", "cashier", "dsr"), asyncRoute(async (req, res) => {
+  const input = z.object({ parsedData: z.unknown().optional(), extractedText: z.string().max(100000).optional() }).parse(req.body || {});
+  const existing = await prisma.documentImport.findUnique({ where: { id: req.params.id } });
+  if (!existing || !canReadImport(req.session.user, existing)) throw httpError(404, "Import not found");
+  const data = input.parsedData && typeof input.parsedData === "object" ? { ...input.parsedData } : { ...(existing.parsedData || {}) };
+  if (data.kind !== "picklist") throw httpError(400, "Only pick list imports can be finalized to a DSR");
+  const dsr = await importDsr(req.session.user, data.dsrId);
+  data.dsrId = dsr.id;
+  data.dsrName = dsr.name;
+  const items = Array.isArray(data.items) ? data.items : [];
+  const invoices = Array.isArray(data.invoices) ? data.invoices : [];
+  if (items.length > 2000 || invoices.length > 2000) throw httpError(400, "Too many rows in pick list");
+  const validInvoices = invoices.filter((row) => String(row?.customerName || "").trim() && Number(row?.netAmount || 0) > 0);
+  if (!validInvoices.length) throw httpError(400, "Add at least one customer invoice row with a positive amount before finalizing");
+  const deliveryDate = parsePickListDeliveryDate(data.deliveryDate);
+  const picklistLabel = String(data.picklistNo || existing.originalName || existing.id).trim();
+  const result = await prisma.$transaction(async (tx) => {
+    let productsCreated = 0;
+    let shopsCreated = 0;
+    let shopsUpdated = 0;
+    let invoicesPosted = 0;
+    let invoicesSkipped = 0;
+    let totalNet = new Prisma.Decimal(0);
+    const seenShopIds = new Set();
+    for (const item of items) {
+      const productName = String(item?.productName || "").trim();
+      const productCode = String(item?.productCode || "").trim();
+      if (!productName || !productCode) continue;
+      const existingProduct = await tx.product.findUnique({ where: { sku: productCode } });
+      if (!existingProduct) {
+        const brandName = inferBrandName(productName);
+        const brand = await tx.brand.upsert({ where: { name: brandName }, create: { name: brandName }, update: {} });
+        const createdProduct = await tx.product.create({ data: { brandId: brand.id, sku: productCode.slice(0, 60), name: productName.slice(0, 160), unit: "piece", piecesPerCarton: 1 } });
+        const qty = Math.max(0, Number(item.pieces || 0)) + Math.max(0, Number(item.cartons || 0));
+        const grossDec = new Prisma.Decimal(Number(item.grossAmount || 0).toFixed(2));
+        const pieceRate = qty > 0 && grossDec.greaterThan(0) ? grossDec.div(qty).toDecimalPlaces(4) : new Prisma.Decimal(0);
+        await tx.productRate.create({ data: { productId: createdProduct.id, effectiveAt: deliveryDate, cartonRate: new Prisma.Decimal(0), pieceRate } });
+        productsCreated += 1;
+      }
+    }
+    for (let idx = 0; idx < validInvoices.length; idx += 1) {
+      const row = validInvoices[idx];
+      const customerName = String(row.customerName).trim().slice(0, 140);
+      const customerCode = String(row.customerCode || "").trim().slice(0, 60);
+      const salesRoute = String(row.salesRoute || data.route || "").trim().slice(0, 120) || null;
+      const netAmount = new Prisma.Decimal(Number(row.netAmount).toFixed(2));
+      let shop = await tx.shop.findFirst({ where: { name: { equals: customerName, mode: "insensitive" } } });
+      if (!shop) {
+        shop = await tx.shop.create({ data: { name: customerName, territory: salesRoute, address: customerCode ? `Customer Code: ${customerCode}` : null, assignedDsrId: dsr.id } });
+        shopsCreated += 1;
+        seenShopIds.add(shop.id);
+      } else if (!seenShopIds.has(shop.id)) {
+        const updates = {};
+        if (shop.assignedDsrId !== dsr.id) updates.assignedDsrId = dsr.id;
+        if (!shop.territory && salesRoute) updates.territory = salesRoute;
+        if (Object.keys(updates).length) {
+          shop = await tx.shop.update({ where: { id: shop.id }, data: updates });
+          shopsUpdated += 1;
+        }
+        seenShopIds.add(shop.id);
+      }
+      const invoiceNo = (String(row.invoiceNo || "").trim() || `PL-${picklistLabel.replace(/[^A-Z0-9-]/gi, "").slice(0, 16)}-${idx + 1}`).slice(0, 60);
+      const idempotencyKey = `picklist:${existing.id}:${invoiceNo}`;
+      const alreadyPosted = await tx.invoice.findFirst({ where: { OR: [{ invoiceNo }, { idempotencyKey }] }, select: { id: true } });
+      if (alreadyPosted) {
+        invoicesSkipped += 1;
+        continue;
+      }
+      const invoice = await tx.invoice.create({
+        data: {
+          invoiceNo,
+          idempotencyKey,
+          shopId: shop.id,
+          dsrId: dsr.id,
+          createdById: req.session.user.id,
+          grossAmount: netAmount,
+          taxPercent: new Prisma.Decimal(0),
+          taxAmount: new Prisma.Decimal(0),
+          discountAmount: new Prisma.Decimal(0),
+          netAmount,
+          postedAt: deliveryDate,
+          notes: `Pick list ${picklistLabel}${salesRoute ? ` · Route: ${salesRoute}` : ""}${customerCode ? ` · Code: ${customerCode}` : ""}`.slice(0, 500),
+        },
+      });
+      await tx.shopLedger.create({
+        data: {
+          shopId: shop.id,
+          referenceType: "invoice",
+          referenceId: invoice.id,
+          description: `Pick list ${picklistLabel} · Invoice ${invoiceNo}`.slice(0, 200),
+          debit: netAmount,
+          occurredAt: deliveryDate,
+        },
+      });
+      invoicesPosted += 1;
+      totalNet = totalNet.plus(netAmount);
+    }
+    const summary = {
+      dsrId: dsr.id,
+      dsrName: dsr.name,
+      picklistNo: data.picklistNo || picklistLabel,
+      shopsCreated,
+      shopsUpdated,
+      productsCreated,
+      invoicesPosted,
+      invoicesSkipped,
+      totalNetAmount: totalNet.toFixed(2),
+      finalizedAt: new Date().toISOString(),
+      finalizedBy: req.session.user.name,
+    };
+    data.finalizedSummary = summary;
+    data.extractedLineCount = items.length + invoices.length;
+    const updated = await tx.documentImport.update({
+      where: { id: existing.id },
+      data: {
+        extractedText: input.extractedText ?? existing.extractedText,
+        parsedData: data,
+        status: "finalized",
+      },
+    });
+    await audit(tx, req.session.user.id, "picklist.finalized", "document_import", updated.id, summary);
+    return { updated, summary };
+  }, { timeout: 30_000 });
+  res.json({ import: importView(result.updated), summary: result.summary });
 }));
 app.get("/api/imports/:id/file", requireAuth, asyncRoute(async (req, res) => {
   const item = await prisma.documentImport.findUnique({ where: { id: req.params.id } });

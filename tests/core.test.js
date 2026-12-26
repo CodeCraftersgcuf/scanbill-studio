@@ -66,3 +66,43 @@ test("pick list separates product summary and multi-page customer invoices", () 
   }
 });
 
+test("pick list extracts warehouse, van, delivery person, status, and Nawab & Sons PDF layout", () => {
+  const sample = [
+    "Pick List Printed On : 26/12/2026 14:20:32",
+    "Page : Page 1 of 2",
+    "Picklist No : PL0000002736   Nawab & Sons Traders",
+    "Warehouse : M-Main Warehouse   New Sabzi Mandi, Sadhar By Pass Jhang Road, Faisalabad",
+    "Van : Van01",
+    "Delivery Person : 10004935-SP3-DM1",
+    "Delivery Date : 26/12/2026",
+    "Route : JAMSHAID",
+    "Status : Confirmed",
+    "Product Summary",
+    "No Product Code Product Description Quantity Gross Amount Weight",
+    "1 803059 BB SUPREME RS100 Q2 120X49G 0CS 54PC 4,312.77 2.65",
+    "2 802922 Supreme Pouch KWL 60X160G 0CS 45PC 12,557.69 7.20",
+    "Total CS 99PC 16,870.46 9.85",
+    "No Invoice Customer Code Customer Name Sales Route Net Payable Amount",
+    "1 NWB000098753 C0100109039 AB BAKERY JAMSHAID 1,112.000",
+    "2 NWB000098755 C0100110211 NEW REHMAN KARYANA STORE JAMSHAID 23,509.000",
+    "Total 24,621.000"
+  ].join("\n");
+  const result = parseBillText(sample);
+  assert.equal(result.kind, "picklist");
+  assert.equal(result.picklistNo, "PL0000002736");
+  assert.equal(result.warehouse, "M-Main Warehouse");
+  assert.equal(result.van, "Van01");
+  assert.equal(result.deliveryPerson, "10004935-SP3-DM1");
+  assert.equal(result.deliveryDate, "26/12/2026");
+  assert.equal(result.route, "JAMSHAID");
+  assert.equal(result.pickStatus, "Confirmed");
+  assert.equal(result.companyName, "Nawab & Sons Traders");
+  assert.equal(result.statedPieces, 99);
+  assert.equal(result.statedGross, "16870.46");
+  assert.equal(result.statedWeight, "9.85");
+  assert.equal(result.statedTotal, "24621.000");
+  assert.equal(result.invoices.length, 2);
+  assert.equal(result.invoices[1].customerName, "NEW REHMAN KARYANA STORE");
+  assert.deepEqual(result.warnings, []);
+});
+

@@ -277,77 +277,415 @@ async function showScan(main) {
   main.querySelectorAll("[data-import]").forEach(button => button.onclick = () => showImport(button.dataset.import));
 }
 const pickFields = [
-  ["productCode","Product code"], ["productName","Description"], ["cartons","Cartons","number"], ["pieces","Pieces","number"], ["grossAmount","Gross (Rs)","decimal"], ["weight","Weight (kg)","decimal"]
+  ["productCode", "Product Code", "text", "110px"],
+  ["productName", "Product Description", "text", "240px"],
+  ["cartons", "Cartons (CS)", "number", "86px"],
+  ["pieces", "Pieces (PC)", "number", "86px"],
+  ["grossAmount", "Gross Amount (Rs)", "decimal", "125px"],
+  ["weight", "Weight (kg)", "decimal", "96px"],
 ];
 const invoiceFields = [
-  ["invoiceNo","Invoice no."], ["customerCode","Customer code"], ["customerName","Customer"], ["salesRoute","Route"], ["netAmount","Net payable (Rs)","decimal"]
+  ["invoiceNo", "Invoice", "text", "130px"],
+  ["customerCode", "Customer Code", "text", "125px"],
+  ["customerName", "Customer Name", "text", "220px"],
+  ["salesRoute", "Sales Route", "text", "120px"],
+  ["netAmount", "Net Payable (Rs)", "decimal", "135px"],
 ];
-const billFields = [["productName","Product"],["quantity","Quantity","number"],["rate","Rate (Rs)","decimal"],["grossAmount","Gross (Rs)","decimal"]];
-function editableImportRow(fields, item = {}) {
-  return `<tr>${fields.map(([key,label,type]) => `<td><input aria-label="${esc(label)}" data-field="${key}" value="${esc(item[key] ?? (type === "number" ? 0 : ""))}" type="${type === "number" || type === "decimal" ? "number" : "text"}" ${type ? 'min="0" step="' + (type === "number" ? "1" : "0.001") + '"' : 'maxlength="240"'} style="width:100%;min-width:${["productName","customerName"].includes(key) ? "195" : "105"}px"></td>`).join("")}<td><button class="btn secondary small" type="button" data-remove-row>Remove</button></td></tr>`;
+const billFields = [
+  ["productName", "Product", "text", "220px"],
+  ["quantity", "Quantity", "number", "90px"],
+  ["rate", "Rate (Rs)", "decimal", "110px"],
+  ["grossAmount", "Gross (Rs)", "decimal", "120px"],
+];
+function editableImportRow(fields, item = {}, index = 0) {
+  const numClass = (type) => (type === "number" || type === "decimal" ? "num-input" : "");
+  return `<tr><td class="row-no">${index + 1}</td>${fields.map(([key, label, type, width]) => `<td class="${type === "number" || type === "decimal" ? "num" : ""}"><input class="${numClass(type)}" aria-label="${esc(label)}" data-field="${key}" value="${esc(item[key] ?? (type === "number" ? 0 : ""))}" type="${type === "number" || type === "decimal" ? "number" : "text"}" ${type === "number" || type === "decimal" ? 'min="0" step="' + (type === "number" ? "1" : "0.001") + '"' : 'maxlength="240"'} style="min-width:${width || "105px"}"></td>`).join("")}<td style="width:42px;text-align:center"><button class="btn danger small" type="button" data-remove-row title="Remove row">×</button></td></tr>`;
 }
-function importTable(id, fields, rows) {
-  return `<div class="scroll-table"><table><thead><tr>${fields.map(f => `<th>${esc(f[1])}</th>`).join("")}<th></th></tr></thead><tbody id="${id}">${rows.map(r => editableImportRow(fields,r)).join("")}</tbody></table></div><button type="button" class="btn secondary small" data-add-row="${id}" style="margin-top:10px">+ Add row</button>`;
+function importTable(id, fields, rows, footerHtml = "") {
+  return `<div class="scroll-table"><table class="picklist-table"><thead><tr><th style="width:42px;text-align:center">No</th>${fields.map(([, label, type]) => `<th class="${type === "number" || type === "decimal" ? "num" : ""}">${esc(label)}</th>`).join("")}<th style="width:42px"></th></tr></thead><tbody id="${id}">${rows.map((r, i) => editableImportRow(fields, r, i)).join("")}</tbody>${footerHtml ? `<tfoot id="${id}-foot">${footerHtml}</tfoot>` : ""}</table></div>`;
 }
 function importRows(id, fields) {
-  return [...document.querySelectorAll("#" + id + " tr")].map((r,i) => Object.fromEntries([["row",i+1],...fields.map(([k,,type]) => { const raw = r.querySelector('[data-field="' + k + '"]').value.trim(); return [k, type === "number" ? Number(raw) : raw]; })]));
+  return [...document.querySelectorAll("#" + id + " tr")].map((r, i) => Object.fromEntries([["row", i + 1], ...fields.map(([k, , type]) => {
+    const raw = r.querySelector('[data-field="' + k + '"]').value.trim();
+    return [k, type === "number" ? Number(raw || 0) : raw];
+  })]));
+}
+function renumberRows(id) {
+  [...document.querySelectorAll("#" + id + " tr")].forEach((tr, idx) => {
+    const cell = tr.querySelector(".row-no");
+    if (cell) cell.textContent = String(idx + 1);
+  });
 }
 async function showImport(id, supplied) {
-  const item = supplied || state.imports.find(x => x.id === id); if (!item) return;
-  const editor = document.getElementById("import-editor"); if (!editor) return;
+  const item = supplied || state.imports.find((x) => x.id === id);
+  if (!item) return;
+  const editor = document.getElementById("import-editor");
+  if (!editor) return;
   const parsed = item.parsedData || {};
   const isPick = parsed.kind === "picklist";
+  const isFinalized = item.status === "finalized" && Boolean(parsed.finalizedSummary);
   const chosenDsr = parsed.dsrId || state.scanDsrId || "";
-  const options = `<option value="">Select DSR…</option>${(state.importDsrs || []).map(d => `<option value="${esc(d.id)}" ${d.id===chosenDsr?"selected":""}>${esc(d.name)}</option>`).join("")}`;
+  const options = `<option value="">Select DSR…</option>${(state.importDsrs || []).map((d) => `<option value="${esc(d.id)}" ${d.id === chosenDsr ? "selected" : ""}>${esc(d.name)}</option>`).join("")}`;
   const fileUrl = "/api/imports/" + encodeURIComponent(id) + "/file";
-  const preview = item.mimeType === "application/pdf" ? `<iframe class="document-preview" src="${fileUrl}" title="Original document"></iframe>` : item.mimeType.startsWith("image/") ? `<img class="document-preview" src="${fileUrl}" alt="Original document">` : "";
-  const header = isPick ? `<div class="form-grid">${select("Assigned DSR","review-dsr",options,true)}${input("Pick list number","pick-number","text",parsed.picklistNo || "")}${input("Delivery date","pick-date","text",parsed.deliveryDate || "")}${input("Sales route","pick-route","text",parsed.route || "")}</div>` : "";
-  const tables = isPick ? `<h3>Product summary</h3><p class="muted">Delivery-wide totals. These are not individual customer invoice lines.</p>${importTable("product-review-rows",pickFields,parsed.items || [])}
-    <h3 style="margin-top:22px">Customer invoices</h3>${importTable("invoice-review-rows",invoiceFields,parsed.invoices || [])}` :
-    `<h3>Bill items</h3>${importTable("product-review-rows",billFields,parsed.items || [])}`;
-  const totals = isPick ? `<div class="form-grid" style="margin-top:14px">${input("Printed gross (Rs)","printed-gross","number",parsed.statedGross ?? "",'min="0" step="0.001"')}${input("Printed net (Rs)","printed-net","number",parsed.statedTotal ?? "",'min="0" step="0.001"')}${input("Printed cartons","printed-cartons","number",parsed.statedCartons ?? "",'min="0" step="1"')}${input("Printed pieces","printed-pieces","number",parsed.statedPieces ?? "",'min="0" step="1"')}</div>` : `${input("Printed bill total (Rs)","printed-net","number",parsed.statedTotal ?? "",'min="0" step="0.001"')}`;
+  const preview = item.mimeType === "application/pdf"
+    ? `<iframe class="document-preview" src="${fileUrl}" title="Original document"></iframe>`
+    : item.mimeType.startsWith("image/")
+      ? `<img class="document-preview" src="${fileUrl}" alt="Original document">`
+      : "";
   const shops = isPick ? [] : (await api("/api/shops")).shops;
-  const shopControl = isPick ? "" : select("Associate shop","import-shop",'<option value="">No shop selected</option>'+shops.map(s=>`<option value="${esc(s.id)}" ${item.shopId === s.id?"selected":""}>${esc(s.name)}</option>`).join(""));
-  editor.innerHTML = panel("3. Review and edit extracted information", `<form id="review-import">${header}${(parsed.warnings || []).map(w=>`<p class="notice error">${esc(w)}</p>`).join("")}
-    <div id="review-summary" class="pill-row" style="margin:12px 0"></div>${tables}${totals}${shopControl}<div class="actions" style="margin-top:14px">${select("Review status","import-status",["review","ready","used","rejected"].map(s=>`<option value="${s}" ${item.status===s?"selected":""}>${s==="review"?"Needs review":s==="ready"?"Ready":s==="used"?"Used":"Rejected"}</option>`).join(""))}<button class="btn">Save corrections</button></div></form>
-    <details ${isPick ? "" : "open"} style="margin-top:18px"><summary>Original document and extracted text</summary>${preview}<p><a href="${fileUrl}" target="_blank" rel="noopener">Open original document</a></p><div class="field"><label for="import-text">Extracted text</label><textarea id="import-text" style="min-height:160px">${esc(item.extractedText)}</textarea></div>${isPick?"":select("DSR for pick list re-extraction","reparse-dsr",options)}<button class="btn secondary small" id="reparse-picklist">Re-extract as pick list</button> <p class="muted">Re-extraction previews the text again. Save corrections to keep changes.</p></details>
-    <p class="muted">Saving a pick list is a review record only. It will not post invoices, create debts, or change product rates automatically.</p>`);
+  const shopControl = isPick
+    ? ""
+    : select("Associate shop", "import-shop", '<option value="">No shop selected</option>' + shops.map((s) => `<option value="${esc(s.id)}" ${item.shopId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join(""));
+
+  const finalizedBanner = isFinalized
+    ? `<div class="finalized-banner"><div><strong>Finalized & Recorded to DSR ${esc(parsed.finalizedSummary.dsrName)}</strong><div class="subtle">${parsed.finalizedSummary.shopsCreated} shops created · ${parsed.finalizedSummary.shopsUpdated} shops updated · ${parsed.finalizedSummary.invoicesPosted} invoices posted (${money(parsed.finalizedSummary.totalNetAmount)})${parsed.finalizedSummary.invoicesSkipped ? ` · ${parsed.finalizedSummary.invoicesSkipped} already existed` : ""}</div></div><div class="actions"><button type="button" class="btn secondary small" data-goto="shops">View Shops</button><button type="button" class="btn secondary small" data-goto="history">Bill History</button><button type="button" class="btn secondary small" id="view-dsr-profile">DSR Profile</button></div></div>`
+    : "";
+
+  const reextractBanner = !isPick
+    ? `<div class="reextract-banner"><div><strong>Convert to Full-Page Pick List</strong><p class="subtle" style="margin:4px 0 0">Select the DSR and re-extract this document into the full Pick List table layout so you can edit rows, auto-update totals, and finalize to that DSR.</p></div><div class="actions"><div style="min-width:210px">${select("DSR for pick list", "reparse-dsr", options)}</div><button type="button" class="btn" id="reparse-picklist-top">Extract as Pick List</button></div></div>`
+    : "";
+
+  const pickListSheetHtml = `
+    <div class="picklist-sheet">
+      <div class="picklist-topbar">
+        <div class="picklist-topbar-left">
+          <span class="eyebrow">Pick List Review Sheet</span>
+          ${statusBadge(item.status)}
+          <span class="pill" id="top-dsr-pill">DSR: ${esc(parsed.dsrName || "Not selected")}</span>
+        </div>
+        <div class="picklist-topbar-actions">
+          ${preview ? `<button type="button" class="btn secondary small" id="toggle-pdf-preview">View Original PDF</button>` : ""}
+          <button type="submit" form="review-import" class="btn secondary small" id="save-draft-btn">Save Draft</button>
+          <button type="button" class="btn finalize-btn small" id="finalize-picklist-btn" ${isFinalized ? "disabled" : ""}>${isFinalized ? "✓ Finalized" : "✓ Finalize & Record to DSR"}</button>
+        </div>
+      </div>
+      <div class="picklist-paper">
+        ${finalizedBanner}
+        ${(parsed.warnings || []).map((w) => `<div class="notice warn">${esc(w)}</div>`).join("")}
+        <div id="inline-pdf-wrap" class="hidden">${preview}<p class="subtle"><a href="${fileUrl}" target="_blank" rel="noopener">Open original document in new tab ↗</a></p></div>
+        <form id="review-import">
+          <div class="picklist-doc-title">
+            <div><span class="eyebrow">Delivery Document</span></div>
+            <h2>Pick List</h2>
+            <div class="picklist-print-meta">
+              <div><strong>Printed On:</strong> ${esc(parsed.printedOn || dateText(item.createdAt))}</div>
+              <div><strong>File:</strong> ${esc(item.originalName)}</div>
+            </div>
+          </div>
+
+          <div class="picklist-header-grid">
+            <div class="picklist-meta-rows">
+              <div class="picklist-meta-item"><label for="pick-number">Picklist No</label><input id="pick-number" value="${esc(parsed.picklistNo || "")}" placeholder="e.g. PL0000002736"></div>
+              <div class="picklist-meta-item"><label for="pick-date">Delivery Date</label><input id="pick-date" value="${esc(parsed.deliveryDate || "")}" placeholder="DD/MM/YYYY"></div>
+              <div class="picklist-meta-item"><label for="pick-warehouse">Warehouse</label><input id="pick-warehouse" value="${esc(parsed.warehouse || "")}" placeholder="Main Warehouse"></div>
+              <div class="picklist-meta-item"><label for="pick-van">Van</label><input id="pick-van" value="${esc(parsed.van || "")}" placeholder="Van01"></div>
+              <div class="picklist-meta-item"><label for="pick-delivery-person">Delivery Person</label><input id="pick-delivery-person" value="${esc(parsed.deliveryPerson || "")}" placeholder="Code / Name"></div>
+              <div class="picklist-meta-item"><label for="pick-route">Route</label><input id="pick-route" value="${esc(parsed.route || "")}" placeholder="Route name"></div>
+              <div class="picklist-meta-item"><label for="pick-doc-status">Document Status</label><input id="pick-doc-status" value="${esc(parsed.pickStatus || "Confirmed")}"></div>
+              <div class="picklist-meta-item"><label for="review-dsr">Assigned DSR *</label><select id="review-dsr" required>${options}</select></div>
+            </div>
+            <div class="picklist-company-box">
+              <div class="picklist-meta-item"><label for="pick-company">Distributor / Company</label><input id="pick-company" value="${esc(parsed.companyName || "")}" placeholder="Company name"></div>
+              <div class="picklist-live-stats" id="picklist-live-stats">
+                <div class="picklist-stat"><div class="picklist-stat-label">Product Gross</div><div class="picklist-stat-value" id="stat-gross">Rs 0.00</div></div>
+                <div class="picklist-stat"><div class="picklist-stat-label">Customer Net</div><div class="picklist-stat-value" id="stat-net">Rs 0.00</div></div>
+                <div class="picklist-stat"><div class="picklist-stat-label">Qty & Weight</div><div class="picklist-stat-value" id="stat-qty">0 CS · 0 PC</div></div>
+              </div>
+              <div id="review-summary" class="pill-row"></div>
+            </div>
+          </div>
+
+          <div class="picklist-section-head">
+            <div>
+              <h3>Product Summary</h3>
+              <span class="subtle">Edit cartons, pieces, gross amount, or weight — totals update automatically below.</span>
+            </div>
+            <button type="button" class="btn secondary small" data-add-row="product-review-rows">+ Add Product Row</button>
+          </div>
+          ${importTable("product-review-rows", pickFields, parsed.items || [], `<tr><td colspan="3"><strong>Total</strong></td><td class="num" id="foot-cartons">0 CS</td><td class="num" id="foot-pieces">0 PC</td><td class="num" id="foot-gross">Rs 0.00</td><td class="num" id="foot-weight">0.00 kg</td><td></td></tr>`)}
+
+          <div class="picklist-section-head" style="margin-top:28px">
+            <div>
+              <h3>Customer Invoices / Shops</h3>
+              <span class="subtle">When you click Finalize, each shop & invoice below is recorded under the selected DSR.</span>
+            </div>
+            <button type="button" class="btn secondary small" data-add-row="invoice-review-rows">+ Add Shop / Invoice Row</button>
+          </div>
+          ${importTable("invoice-review-rows", invoiceFields, parsed.invoices || [], `<tr><td colspan="5"><strong id="foot-inv-label">Total (0 invoices)</strong></td><td class="num" id="foot-net">Rs 0.00</td><td></td></tr>`)}
+
+          <div class="picklist-printed-compare">
+            <div class="panel-head" style="margin-bottom:8px">
+              <div><strong>Printed PDF Totals (Reference Check)</strong><p>Automatically compared against your edited table totals above.</p></div>
+              <button type="button" class="btn secondary small" id="sync-printed-totals">Sync Printed Totals to Table</button>
+            </div>
+            <div class="form-grid" style="grid-template-columns:repeat(5,minmax(0,1fr));gap:10px">
+              ${input("Printed Cartons", "printed-cartons", "number", parsed.statedCartons ?? "", 'min="0" step="1"')}
+              ${input("Printed Pieces", "printed-pieces", "number", parsed.statedPieces ?? "", 'min="0" step="1"')}
+              ${input("Printed Gross (Rs)", "printed-gross", "number", parsed.statedGross ?? "", 'min="0" step="0.001"')}
+              ${input("Printed Weight (kg)", "printed-weight", "number", parsed.statedWeight ?? "", 'min="0" step="0.01"')}
+              ${input("Printed Net (Rs)", "printed-net", "number", parsed.statedTotal ?? "", 'min="0" step="0.001"')}
+            </div>
+          </div>
+
+          <div class="picklist-footer-bar">
+            <div class="actions">
+              <div style="min-width:170px">${select("Review status", "import-status", ["review", "ready", "finalized", "used", "rejected"].map((s) => `<option value="${s}" ${item.status === s ? "selected" : ""}>${s === "review" ? "Needs review" : s === "ready" ? "Ready" : s === "finalized" ? "Finalized" : s === "used" ? "Used" : "Rejected"}</option>`).join(""))}</div>
+            </div>
+            <div class="actions">
+              <button type="submit" class="btn secondary">Save Draft / Corrections</button>
+              <button type="button" class="btn finalize-btn" id="finalize-picklist-btn-bottom" ${isFinalized ? "disabled" : ""}>${isFinalized ? "✓ Already Finalized to DSR" : "✓ Finalize & Record Shops + Invoices to DSR"}</button>
+            </div>
+          </div>
+        </form>
+
+        <details class="picklist-raw-details">
+          <summary>Original document & raw extracted text (Re-extract)</summary>
+          ${preview}
+          <p><a href="${fileUrl}" target="_blank" rel="noopener">Open original document in new tab ↗</a></p>
+          <div class="field">
+            <label for="import-text">Extracted text</label>
+            <textarea id="import-text" class="picklist-raw-text">${esc(item.extractedText)}</textarea>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn secondary small" id="reparse-picklist">Re-extract Pick List from Text</button>
+            <span class="subtle">Re-extraction updates the preview above. Click Save Draft or Finalize to persist.</span>
+          </div>
+        </details>
+      </div>
+    </div>`;
+
+  const billSheetHtml = panel("3. Review and edit extracted document", `
+    ${reextractBanner}
+    <form id="review-import">
+      ${(parsed.warnings || []).map((w) => `<div class="notice warn">${esc(w)}</div>`).join("")}
+      <div id="review-summary" class="pill-row" style="margin:10px 0 14px"></div>
+      <div class="picklist-section-head"><h3>Bill items</h3><button type="button" class="btn secondary small" data-add-row="product-review-rows">+ Add row</button></div>
+      ${importTable("product-review-rows", billFields, parsed.items || [], `<tr><td colspan="4"><strong>Total</strong></td><td class="num" id="foot-gross">Rs 0.00</td><td></td></tr>`)}
+      <div class="form-grid" style="margin-top:14px">
+        ${input("Printed bill total (Rs)", "printed-net", "number", parsed.statedTotal ?? "", 'min="0" step="0.001"')}
+        ${shopControl}
+      </div>
+      <div class="picklist-footer-bar">
+        <div style="min-width:170px">${select("Review status", "import-status", ["review", "ready", "used", "rejected"].map((s) => `<option value="${s}" ${item.status === s ? "selected" : ""}>${s === "review" ? "Needs review" : s === "ready" ? "Ready" : s === "used" ? "Used" : "Rejected"}</option>`).join(""))}</div>
+        <button class="btn">Save corrections</button>
+      </div>
+    </form>
+    <details class="picklist-raw-details" style="margin-top:18px">
+      <summary>Original document & extracted text</summary>
+      ${preview}
+      <p><a href="${fileUrl}" target="_blank" rel="noopener">Open original document in new tab ↗</a></p>
+      <div class="field"><label for="import-text">Extracted text</label><textarea id="import-text" class="picklist-raw-text">${esc(item.extractedText)}</textarea></div>
+      <button type="button" class="btn secondary small" id="reparse-picklist">Re-extract as Pick List</button>
+    </details>`);
+
+  editor.innerHTML = isPick ? pickListSheetHtml : billSheetHtml;
+
   const fields = isPick ? pickFields : billFields;
-  const sum = (rows,key) => rows.reduce((s,r)=>s + Math.round(Number(r[key] || 0)*1000),0)/1000;
-  function updateSummary() {
-    const products = importRows("product-review-rows",fields);
-    const invoices = isPick ? importRows("invoice-review-rows",invoiceFields) : [];
-    const gross = sum(products,"grossAmount"), net = sum(invoices,"netAmount"), cartons = sum(products,"cartons"), pieces = sum(products,"pieces");
-    const check = (id, actual) => { const raw = document.getElementById(id)?.value; return raw !== undefined && raw !== "" && Math.abs(Number(raw)-actual) > 0.0005; };
-    const mismatch = isPick ? check("printed-gross",gross)||check("printed-net",net)||check("printed-cartons",cartons)||check("printed-pieces",pieces) : check("printed-net",gross);
-    document.getElementById("review-summary").innerHTML = `<span class="pill">${products.length} product rows</span><span class="pill">Gross ${money(gross)}</span>${isPick?`<span class="pill">${cartons} cartons · ${pieces} pieces</span><span class="pill">${invoices.length} invoices · ${money(net)}</span>`:""}${mismatch?'<span class="status rejected">Totals differ from printed values</span>':''}`;
-    return mismatch;
+  const sum = (rows, key) => rows.reduce((s, r) => s + Math.round(Number(r[key] || 0) * 1000), 0) / 1000;
+
+  function buildPayload() {
+    const value = (elId) => document.getElementById(elId)?.value ?? "";
+    const items = importRows("product-review-rows", fields);
+    const data = { ...parsed, items, extractedLineCount: items.length, statedTotal: value("printed-net") || null };
+    if (isPick) {
+      data.dsrId = value("review-dsr");
+      data.picklistNo = value("pick-number");
+      data.deliveryDate = value("pick-date");
+      data.warehouse = value("pick-warehouse");
+      data.van = value("pick-van");
+      data.deliveryPerson = value("pick-delivery-person");
+      data.route = value("pick-route");
+      data.pickStatus = value("pick-doc-status");
+      data.companyName = value("pick-company");
+      data.invoices = importRows("invoice-review-rows", invoiceFields);
+      data.extractedLineCount = items.length + data.invoices.length;
+      data.statedGross = value("printed-gross") || null;
+      data.statedWeight = value("printed-weight") || null;
+      data.statedCartons = value("printed-cartons") === "" ? null : Number(value("printed-cartons"));
+      data.statedPieces = value("printed-pieces") === "" ? null : Number(value("printed-pieces"));
+      data.warnings = [];
+    }
+    return { data, items };
   }
-  editor.querySelectorAll("[data-add-row]").forEach(btn=>btn.onclick=()=>{ const body=document.getElementById(btn.dataset.addRow); body.insertAdjacentHTML("beforeend",editableImportRow(btn.dataset.addRow==="invoice-review-rows"?invoiceFields:fields)); updateSummary(); });
-  editor.onclick = event=>{ if(event.target.matches("[data-remove-row]")){ event.target.closest("tr").remove(); updateSummary(); } };
+
+  function updateSummary() {
+    const products = importRows("product-review-rows", fields);
+    const invoices = isPick ? importRows("invoice-review-rows", invoiceFields) : [];
+    const gross = sum(products, "grossAmount");
+    const net = sum(invoices, "netAmount");
+    const cartons = sum(products, "cartons");
+    const pieces = sum(products, "pieces");
+    const weight = sum(products, "weight");
+
+    const setEl = (elId, txt) => { const node = document.getElementById(elId); if (node) node.textContent = txt; };
+    setEl("foot-cartons", `${cartons} CS`);
+    setEl("foot-pieces", `${pieces} PC`);
+    setEl("foot-gross", money(gross));
+    setEl("foot-weight", `${weight.toFixed(2)} kg`);
+    setEl("foot-inv-label", `Total (${invoices.length} ${invoices.length === 1 ? "invoice" : "invoices"})`);
+    setEl("foot-net", money(net));
+    setEl("stat-gross", money(gross));
+    setEl("stat-net", money(net));
+    setEl("stat-qty", `${cartons} CS · ${pieces} PC · ${weight.toFixed(2)} kg`);
+
+    const dsrSel = document.getElementById("review-dsr");
+    if (dsrSel) {
+      const label = dsrSel.options[dsrSel.selectedIndex]?.text || "Not selected";
+      setEl("top-dsr-pill", `DSR: ${dsrSel.value ? label : "Not selected"}`);
+    }
+
+    const check = (elId, actual) => {
+      const raw = document.getElementById(elId)?.value;
+      return raw !== undefined && raw !== "" && Math.abs(Number(raw) - actual) > 0.005;
+    };
+    const mismatch = isPick
+      ? check("printed-gross", gross) || check("printed-net", net) || check("printed-cartons", cartons) || check("printed-pieces", pieces)
+      : check("printed-net", gross);
+
+    const summaryEl = document.getElementById("review-summary");
+    if (summaryEl) {
+      summaryEl.innerHTML = `<span class="pill">${products.length} products</span>${isPick ? `<span class="pill">${invoices.length} shops / invoices</span>` : `<span class="pill">Gross ${money(gross)}</span>`}${mismatch ? '<span class="status pending">Edited totals differ from printed PDF values</span>' : '<span class="status cleared">Totals match printed values</span>'}`;
+    }
+    return { mismatch, products, invoices, gross, net, cartons, pieces, weight };
+  }
+
+  editor.querySelectorAll("[data-add-row]").forEach((btn) => {
+    btn.onclick = () => {
+      const targetId = btn.dataset.addRow;
+      const body = document.getElementById(targetId);
+      const rowFields = targetId === "invoice-review-rows" ? invoiceFields : fields;
+      const defaults = targetId === "invoice-review-rows" ? { salesRoute: document.getElementById("pick-route")?.value || "" } : {};
+      body.insertAdjacentHTML("beforeend", editableImportRow(rowFields, defaults, body.children.length));
+      renumberRows(targetId);
+      updateSummary();
+    };
+  });
+
+  editor.onclick = (event) => {
+    if (event.target.matches("[data-remove-row]")) {
+      const tbody = event.target.closest("tbody");
+      event.target.closest("tr").remove();
+      if (tbody?.id) renumberRows(tbody.id);
+      updateSummary();
+    }
+  };
   editor.oninput = updateSummary;
+  editor.onchange = updateSummary;
   updateSummary();
-  document.getElementById("review-import").onsubmit = async event => {
-    event.preventDefault(); const button=event.currentTarget.querySelector('button:not([type="button"])'); button.disabled=true;
-    const value = id=>document.getElementById(id)?.value ?? "";
+
+  const togglePdfBtn = document.getElementById("toggle-pdf-preview");
+  if (togglePdfBtn) {
+    togglePdfBtn.onclick = () => {
+      const wrap = document.getElementById("inline-pdf-wrap");
+      wrap.classList.toggle("hidden");
+      togglePdfBtn.textContent = wrap.classList.contains("hidden") ? "View Original PDF" : "Hide Original PDF";
+    };
+  }
+
+  const syncTotalsBtn = document.getElementById("sync-printed-totals");
+  if (syncTotalsBtn) {
+    syncTotalsBtn.onclick = () => {
+      const totals = updateSummary();
+      const setVal = (elId, val) => { const el = document.getElementById(elId); if (el) el.value = val; };
+      setVal("printed-cartons", String(totals.cartons));
+      setVal("printed-pieces", String(totals.pieces));
+      setVal("printed-gross", totals.gross.toFixed(2));
+      setVal("printed-weight", totals.weight.toFixed(2));
+      setVal("printed-net", totals.net.toFixed(2));
+      updateSummary();
+      toast("Printed reference totals synced to edited table values");
+    };
+  }
+
+  const dsrProfileBtn = document.getElementById("view-dsr-profile");
+  if (dsrProfileBtn && parsed.finalizedSummary?.dsrId) {
+    dsrProfileBtn.onclick = () => {
+      state.profileId = parsed.finalizedSummary.dsrId;
+      state.page = "profile";
+      renderShell();
+    };
+  }
+
+  document.getElementById("review-import").onsubmit = async (event) => {
+    event.preventDefault();
+    const saveBtns = editor.querySelectorAll('button[type="submit"]');
+    saveBtns.forEach((b) => (b.disabled = true));
+    const value = (elId) => document.getElementById(elId)?.value ?? "";
     try {
-      const items = importRows("product-review-rows",fields);
-      const data = { ...parsed, items, extractedLineCount: items.length, statedTotal: value("printed-net") || null };
-      if (isPick) { data.dsrId=value("review-dsr"); data.picklistNo=value("pick-number"); data.deliveryDate=value("pick-date"); data.route=value("pick-route"); data.invoices=importRows("invoice-review-rows",invoiceFields); data.extractedLineCount=items.length+data.invoices.length; data.statedGross=value("printed-gross")||null; data.statedCartons=value("printed-cartons")===""?null:Number(value("printed-cartons")); data.statedPieces=value("printed-pieces")===""?null:Number(value("printed-pieces")); data.warnings=[]; }
-      if (isPick && value("import-status")==="ready" && (!items.length || !data.invoices.length || updateSummary())) throw new Error("Check the product and customer rows and printed totals before marking Ready.");
-      const extractedText=value("import-text");
-      const result = await api("/api/imports/"+encodeURIComponent(id),{method:"PATCH",body:{parsedData:data,extractedText,status:value("import-status"),...(isPick?{}:{shopId:value("import-shop")||null})}});
-      toast("Corrections saved"); const main=document.getElementById("import-editor").parentElement; await showScan(main); await showImport(id,{...item,...result.import,extractedText});
-    } catch(e){toast(e.message,true);button.disabled=false;}
+      const { data, items } = buildPayload();
+      if (isPick && value("import-status") === "ready" && (!items.length || !data.invoices.length || updateSummary().mismatch)) {
+        throw new Error("Check the product and customer rows and printed totals before marking Ready (or click Sync Printed Totals).");
+      }
+      const extractedText = value("import-text");
+      const result = await api("/api/imports/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: { parsedData: data, extractedText, status: value("import-status"), ...(isPick ? {} : { shopId: value("import-shop") || null }) },
+      });
+      toast("Draft corrections saved");
+      const main = document.getElementById("import-editor").parentElement;
+      await showScan(main);
+      await showImport(id, { ...item, ...result.import, extractedText });
+    } catch (e) {
+      toast(e.message, true);
+      saveBtns.forEach((b) => (b.disabled = false));
+    }
   };
-  document.getElementById("reparse-picklist").onclick = async event => {
-    const selected = document.getElementById(isPick?"review-dsr":"reparse-dsr")?.value;
-    if(!selected) return toast("Select a DSR first",true);
-    event.currentTarget.disabled=true;
-    try{const result=await api("/api/imports/"+encodeURIComponent(id)+"/reparse",{method:"POST",body:{kind:"picklist",dsrId:selected,text:document.getElementById("import-text").value}}); await showImport(id,result.import); toast("Re-extraction ready for review");}
-    catch(e){toast(e.message,true);event.currentTarget.disabled=false;}
-  };
-  editor.scrollIntoView({behavior:"smooth",block:"start"});
+
+  async function handleFinalize() {
+    const dsrSelect = document.getElementById("review-dsr");
+    const dsrId = dsrSelect?.value;
+    if (!dsrId) return toast("Please select an Assigned DSR before finalizing", true);
+    const dsrLabel = dsrSelect.options[dsrSelect.selectedIndex]?.text || "selected DSR";
+    const { data } = buildPayload();
+    const totals = updateSummary();
+    const validCount = (data.invoices || []).filter((r) => String(r.customerName || "").trim() && Number(r.netAmount || 0) > 0).length;
+    if (!validCount) return toast("Add at least one customer shop row with a positive amount", true);
+    const ok = confirm(`Finalize Pick List ${data.picklistNo || ""} for DSR ${dsrLabel}?\n\nThis will record:\n• ${validCount} shop invoices totaling ${money(totals.net)}\n• Assign / create shops under ${dsrLabel}\n• Post shop ledger balances\n\nContinue?`);
+    if (!ok) return;
+    const btns = [document.getElementById("finalize-picklist-btn"), document.getElementById("finalize-picklist-btn-bottom")].filter(Boolean);
+    btns.forEach((b) => { b.disabled = true; b.textContent = "Finalizing…"; });
+    try {
+      const extractedText = document.getElementById("import-text")?.value ?? item.extractedText;
+      const result = await api("/api/imports/" + encodeURIComponent(id) + "/finalize", {
+        method: "POST",
+        body: { parsedData: data, extractedText },
+      });
+      toast(`Finalized! ${result.summary.invoicesPosted} invoices & shops recorded to ${result.summary.dsrName}.`);
+      const main = document.getElementById("import-editor").parentElement;
+      await showScan(main);
+      await showImport(id, result.import);
+    } catch (e) {
+      toast(e.message, true);
+      btns.forEach((b) => { b.disabled = false; b.textContent = "✓ Finalize & Record to DSR"; });
+    }
+  }
+  const finTop = document.getElementById("finalize-picklist-btn");
+  const finBottom = document.getElementById("finalize-picklist-btn-bottom");
+  if (finTop) finTop.onclick = handleFinalize;
+  if (finBottom) finBottom.onclick = handleFinalize;
+
+  async function handleReparse(button) {
+    const selected = document.getElementById(isPick ? "review-dsr" : "reparse-dsr")?.value;
+    if (!selected) return toast("Select a DSR first", true);
+    button.disabled = true;
+    try {
+      const result = await api("/api/imports/" + encodeURIComponent(id) + "/reparse", {
+        method: "POST",
+        body: { kind: "picklist", dsrId: selected, text: document.getElementById("import-text")?.value || item.extractedText },
+      });
+      await showImport(id, result.import);
+      toast("Pick List layout ready — edit any row and click Finalize to record to DSR");
+    } catch (e) {
+      toast(e.message, true);
+      button.disabled = false;
+    }
+  }
+  const reparseBtn = document.getElementById("reparse-picklist");
+  if (reparseBtn) reparseBtn.onclick = (e) => handleReparse(e.currentTarget);
+  const reparseTopBtn = document.getElementById("reparse-picklist-top");
+  if (reparseTopBtn) reparseTopBtn.onclick = (e) => handleReparse(e.currentTarget);
+
+  editor.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 

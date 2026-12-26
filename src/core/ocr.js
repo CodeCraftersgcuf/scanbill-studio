@@ -52,12 +52,22 @@ export function parseBillText(text) {
 // A pick list contains delivery-wide product totals and individual customer
 // invoice totals. Never infer per-customer product lines or sale rates.
 export function parsePickListText(text) {
-  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  const raw = String(text ?? "");
+  const flat = raw.replace(/\s+/g, " ").trim();
   const capture = (pattern) => (flat.match(pattern)?.[1] || "").trim();
+  const lineCapture = (pattern) => (raw.match(pattern)?.[1] || "").trim();
   const picklistNo = capture(/\bpick\s*list\s*no\s*:?\s*([A-Z0-9-]+)/i);
+  const printedOn = capture(/\bprinted\s+on\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)/i);
+  const warehouse = lineCapture(/\bwarehouse\s*:\s*([^\r\n]+?)(?:\s{2,}|$)/i)
+    || capture(/\bwarehouse\s*:\s*(.+?)(?=\s+(?:van|delivery|route|status|new\s+sabzi|product\s+summary)\b)/i);
+  const van = capture(/\bvan\s*:\s*([A-Z0-9_-]+)/i);
+  const deliveryPerson = capture(/\bdelivery\s+person\s*:\s*([A-Z0-9-]+)/i);
   const deliveryDate = capture(/\bdelivery\s+date\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})/i)
     || capture(/\bdelivery\s+date\b.{0,100}?\s(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})/i);
   const route = capture(/\broute\s*:\s*(.+?)\s+status\b/i);
+  const pickStatus = capture(/\bstatus\s*:\s*([A-Za-z]+)/i);
+  const companyMatch = raw.match(/\bpick\s*list\s*no\s*:?\s*[A-Z0-9-]+\s+([^\r\n]+)/i);
+  const companyName = companyMatch ? companyMatch[1].replace(/\bpage\s+\d+\s+of\s+\d+\b/i, "").trim() : "";
   const summaryStart = flat.search(/\bproduct\s+summary\b/i);
   const customerStart = flat.search(/\bnet\s+payable\s+amount\b/i);
   const productText = summaryStart >= 0 ? flat.slice(summaryStart, customerStart >= 0 ? customerStart : undefined) : "";
@@ -88,7 +98,7 @@ export function parsePickListText(text) {
   if (items.some((x, i) => x.row !== i + 1)) warnings.push("Product row numbering is incomplete or duplicated.");
   if (invoices.some((x, i) => x.row !== i + 1)) warnings.push("Customer invoice numbering is incomplete or duplicated.");
   return {
-    kind: "picklist", picklistNo, deliveryDate, route,
+    kind: "picklist", picklistNo, printedOn, warehouse, van, deliveryPerson, deliveryDate, route, pickStatus, companyName,
     items, invoices, extractedLineCount: items.length + invoices.length,
     statedCartons: totals ? Number(totals[1] || 0) : null,
     statedPieces: totals ? Number(totals[2] || 0) : null,
