@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { calculateCashTotal, calculateInvoice, decimalString } from "./core/money.js";
-import { extractText, parseBillText, sha256File } from "./core/ocr.js";
+import { extractText, parseBillText, parsePickListText, sha256File } from "./core/ocr.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const app = express();
@@ -629,6 +629,53 @@ app.patch("/api/returns/:id/review", requireAuth, requireRole("owner", "admin"),
   res.json({ return: record });
 }));
 
+async function importDsr(actor, id) {
+  if (!id) throw httpError(400, "Select a DSR before importing a pick list");
+  if (!["owner", "admin", "cashier"].includes(actor.role) && !(actor.role === "dsr" && actor.id === id)) throw httpError(403, "You cannot assign this DSR");
+  const dsr = await prisma.user.findFirst({ where: { id, role: "dsr", active: true }, select: { id: true, name: true } });
+  if (!dsr) throw httpError(400, "Choose an active DSR");
+  return dsr;
+}
+function canReadImport(actor, item) {
+  return ["owner", "admin"].includes(actor.role) || item.createdById === actor.id;
+}
+function importView(item) {
+  const { id, shopId, originalName, mimeType, sizeBytes, extractedText, parsedData, status, createdAt } = item;
+  return { id, shopId, originalName, mimeType, sizeBytes, extractedText, parsedData, status, createdAt };
+}
+async function parseImport(text, actor, dsrId, kind) {
+  let parsed = kind === "picklist" ? parsePickListText(text) : parseBillText(text);
+  if (parsed.kind === "picklist") {
+    const dsr = await importDsr(actor, dsrId);
+    parsed = { ...parsed, dsrId: dsr.id, dsrName: dsr.name };
+  }
+  return parsed;
+}
+async function existingImport(actor, digest, dsrId) {
+  const existing = await prisma.documentImport.findUnique({ where: { sha256: digest } });
+  if (!existing) return null;
+  if (!canReadImport(actor, existing)) throw httpError(409, "This document has already been imported");
+  if (dsrId && existing.parsedData?.dsrId && existing.parsedData.dsrId !== dsrId) throw httpError(409, "This document is already assigned to another DSR. Open the existing import for review.");
+  return existing;
+}
+app.get("/api/import-dsrs", requireAuth, asyncRoute(async (req, res) => {
+  const actor = req.session.user;
+  const where = { role: "dsr", active: true, ...(["owner", "admin", "cashier"].includes(actor.role) ? {} : { id: actor.role === "dsr" ? actor.id : "__none__" }) };
+  const dsrs = await prisma.user.findMany({ where, select: { id: true, name: true, phone: true }, orderBy: { name: "asc" } });
+  res.json({ dsrs });
+}));
+app.post("/api/import-dsrs", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const input = z.object({ name: z.string().trim().min(2).max(120), phone: z.string().trim().max(40).optional() }).parse(req.body);
+  const dsr = await prisma.$transaction(async (tx) => {
+    const existing = await tx.user.findFirst({ where: { role: "dsr", name: { equals: input.name, mode: "insensitive" }, active: true }, select: { id: true, name: true, phone: true } });
+    if (existing) return existing;
+    // A tracking-only profile has no usable login or real email address.
+    const created = await tx.user.create({ data: { name: input.name, phone: optionalText(input.phone, 40), email: "dsr-" + randomKey() + "@scanbill.invalid", passwordHash: await bcrypt.hash(randomKey() + randomKey(), 12), role: "dsr", dsrProfile: { create: {} } }, select: { id: true, name: true, phone: true } });
+    await audit(tx, req.session.user.id, "dsr.profile.created", "user", created.id, { trackingOnly: true });
+    return created;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  res.status(201).json({ dsr });
+}));
 app.get("/api/imports", requireAuth, asyncRoute(async (req, res) => {
   const imports = await prisma.documentImport.findMany({ where: { createdById: req.session.user.role === "owner" || req.session.user.role === "admin" ? undefined : req.session.user.id }, select: { id: true, shopId: true, originalName: true, mimeType: true, sizeBytes: true, extractedText: true, parsedData: true, status: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 100 });
   res.json({ imports });
@@ -639,36 +686,56 @@ app.post("/api/imports", requireAuth, upload.single("document"), asyncRoute(asyn
   try {
     await validateUploadSignature(req.file, ["application/pdf", "image/jpeg", "image/png"]);
     const digest = await sha256File(filePath);
-    const duplicate = await prisma.documentImport.findUnique({ where: { sha256: digest } });
-    if (duplicate) throw httpError(409, "This document has already been imported");
+    const duplicate = await existingImport(req.session.user, digest, req.body.dsrId);
+    if (duplicate) {
+      await unlink(filePath).catch(() => {}); filePath = null;
+      return res.json({ import: importView(duplicate), duplicate: true });
+    }
     const extension = req.file.mimetype === "application/pdf" ? ".pdf" : req.file.mimetype === "image/png" ? ".png" : ".jpg";
-    const permanentPath = join(uploadDir, `doc-${digest}${extension}`);
+    const permanentPath = join(uploadDir, `doc-${digest}-${randomKey()}${extension}`);
     await (await import("node:fs/promises")).rename(filePath, permanentPath); filePath = permanentPath;
     const extractedText = await extractText(filePath, req.file.mimetype);
-    const created = await prisma.documentImport.create({ data: { createdById: req.session.user.id, originalName: basename(req.file.originalname).slice(0, 180), storagePath: filePath, mimeType: req.file.mimetype, sizeBytes: req.file.size, sha256: digest, extractedText, parsedData: parseBillText(extractedText), status: "review" } });
+    const parsedData = await parseImport(extractedText, req.session.user, req.body.dsrId, req.body.kind);
+    const created = await prisma.documentImport.create({ data: { createdById: req.session.user.id, originalName: basename(req.file.originalname).slice(0, 180), storagePath: filePath, mimeType: req.file.mimetype, sizeBytes: req.file.size, sha256: digest, extractedText, parsedData, status: "review" } });
+    filePath = null; // The persisted record now owns the file.
     await audit(prisma, req.session.user.id, "document.imported", "document_import", created.id, { mimeType: created.mimeType, sizeBytes: created.sizeBytes });
-    res.status(201).json({ import: { id: created.id, originalName: created.originalName, extractedText: created.extractedText, parsedData: created.parsedData, status: created.status } });
+    res.status(201).json({ import: importView(created) });
   } catch (error) {
     if (filePath) await unlink(filePath).catch(() => {});
     throw error;
   }
 }));
 app.post("/api/imports/paste", requireAuth, asyncRoute(async (req, res) => {
-  const input = z.object({ text: z.string().trim().min(1).max(100000), shopId: z.string().optional() }).parse(req.body);
+  const input = z.object({ text: z.string().trim().min(1).max(100000), shopId: z.string().optional(), dsrId: z.string().optional(), kind: z.enum(["picklist", "bill"]).optional() }).parse(req.body);
   if (input.shopId) await assertShopAccess(req.session.user, input.shopId);
   const digest = (await import("node:crypto")).createHash("sha256").update(input.text).digest("hex");
-  if (await prisma.documentImport.findUnique({ where: { sha256: digest } })) throw httpError(409, "This text has already been imported");
+  const existing = await existingImport(req.session.user, digest, input.dsrId);
+  if (existing) return res.json({ import: importView(existing), duplicate: true });
+  const parsedData = await parseImport(input.text, req.session.user, input.dsrId, input.kind);
   const filePath = join(uploadDir, `text-${digest}.txt`);
   await writeFile(filePath, input.text, { flag: "wx", mode: 0o600 }).catch((error) => { if (error.code !== "EEXIST") throw error; });
-  const created = await prisma.documentImport.create({ data: { shopId: input.shopId, createdById: req.session.user.id, originalName: "pasted-pdf-text.txt", storagePath: filePath, mimeType: "text/plain", sizeBytes: Buffer.byteLength(input.text), sha256: digest, extractedText: input.text, parsedData: parseBillText(input.text), status: "review" } });
+  const created = await prisma.documentImport.create({ data: { shopId: input.shopId, createdById: req.session.user.id, originalName: "pasted-pdf-text.txt", storagePath: filePath, mimeType: "text/plain", sizeBytes: Buffer.byteLength(input.text), sha256: digest, extractedText: input.text, parsedData, status: "review" } });
   await audit(prisma, req.session.user.id, "document.text_imported", "document_import", created.id);
-  res.status(201).json({ import: created });
+  res.status(201).json({ import: importView(created) });
+}));
+app.post("/api/imports/:id/reparse", requireAuth, asyncRoute(async (req, res) => {
+  const input = z.object({ dsrId: z.string().optional(), kind: z.enum(["picklist", "bill"]).optional(), text: z.string().trim().min(1).max(100000).optional() }).parse(req.body);
+  const item = await prisma.documentImport.findUnique({ where: { id: req.params.id } });
+  if (!item || !canReadImport(req.session.user, item)) throw httpError(404, "Import not found");
+  const parsedData = await parseImport(input.text || item.extractedText, req.session.user, input.dsrId || item.parsedData?.dsrId, input.kind);
+  // Preview only; an explicit Save corrections persists the new result.
+  res.json({ import: { ...importView(item), extractedText: input.text || item.extractedText, parsedData } });
 }));
 app.patch("/api/imports/:id", requireAuth, asyncRoute(async (req, res) => {
   const input = z.object({ shopId: z.string().nullable().optional(), extractedText: z.string().max(100000).optional(), parsedData: z.unknown().optional(), status: z.enum(["review", "ready", "used", "rejected"]).optional() }).parse(req.body);
   const existing = await prisma.documentImport.findUnique({ where: { id: req.params.id } });
   if (!existing || (existing.createdById !== req.session.user.id && !["owner", "admin"].includes(req.session.user.role))) throw httpError(404, "Import not found");
   if (input.shopId) await assertShopAccess(req.session.user, input.shopId);
+  if (input.parsedData?.kind === "picklist") {
+    const dsr = await importDsr(req.session.user, input.parsedData.dsrId);
+    input.parsedData.dsrId = dsr.id; input.parsedData.dsrName = dsr.name;
+    if (!Array.isArray(input.parsedData.items) || !Array.isArray(input.parsedData.invoices) || input.parsedData.items.length > 2000 || input.parsedData.invoices.length > 2000) throw httpError(400, "Invalid pick list rows");
+  } else if (existing.parsedData?.kind === "picklist" && input.parsedData !== undefined) throw httpError(400, "A pick list must retain its document type");
   const updated = await prisma.documentImport.update({ where: { id: existing.id }, data: { shopId: input.shopId === undefined ? undefined : input.shopId, extractedText: input.extractedText, parsedData: input.parsedData === undefined ? undefined : input.parsedData, status: input.status } });
   await audit(prisma, req.session.user.id, "document.reviewed", "document_import", updated.id, { status: updated.status });
   res.json({ import: { id: updated.id, shopId: updated.shopId, parsedData: updated.parsedData, status: updated.status } });
@@ -759,3 +826,4 @@ async function shutdown(signal) {
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
+
