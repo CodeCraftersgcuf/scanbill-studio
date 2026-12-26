@@ -717,7 +717,7 @@ async function showReturns(main) {
 async function showProfile(main) {
   const profileId = state.profileId || state.user.id;
   const [profile, { shops }] = await Promise.all([api(`/api/profiles/${encodeURIComponent(profileId)}`), api("/api/shops")]);
-  const assigned = shops.shops.filter((shop) => profile.shops.includes(shop.id));
+  const assigned = shops.filter((shop) => profile.shops.includes(shop.id));
   const cleared = profile.payments.filter((payment) => payment.status === "cleared").reduce((sum, payment) => sum + Number(payment.amount), 0);
   const pendingPickLists = profile.pickLists.filter((pick) => pick.status === "pending");
   const outstanding = assigned.reduce((sum, shop) => sum + Number(shop.currentOutstanding), 0);
@@ -756,7 +756,7 @@ async function showCollections(main) {
 
 async function showHistory(main) {
   const { invoices } = await api("/api/invoices");
-  const rows = invoices.map((invoice) => `<tr><td><strong>${esc(invoice.invoiceNo)}</strong></td><td>${dateText(invoice.postedAt)}</td><td>${esc(invoice.shop.name)}</td><td>${invoice.items.length}</td><td>${money(invoice.grossAmount)}</td><td>${invoice.taxPercent.toFixed(2)}% · ${money(invoice.taxAmount)}</td><td>${money(invoice.discountAmount)}</td><td><strong>${money(invoice.netAmount)}</strong></td><td><a class="btn secondary small" href="/api/invoices/${encodeURIComponent(invoice.id)}/pdf" target="_blank" rel="noopener">PDF</a></td></tr>`);
+  const rows = invoices.map((invoice) => `<tr><td><strong>${esc(invoice.invoiceNo)}</strong></td><td>${dateText(invoice.postedAt)}</td><td>${esc(invoice.shop.name)}</td><td>${invoice.items.length}</td><td>${money(invoice.grossAmount)}</td><td>${Number(invoice.taxPercent || 0).toFixed(2)}% · ${money(invoice.taxAmount)}</td><td>${money(invoice.discountAmount)}</td><td><strong>${money(invoice.netAmount)}</strong></td><td><a class="btn secondary small" href="/api/invoices/${encodeURIComponent(invoice.id)}/pdf" target="_blank" rel="noopener">PDF</a></td></tr>`);
   main.innerHTML = `${pageHead("Bill history", "Posted invoices preserve the rate, tax and discount values used at the time.")} ${panel("Invoices", table(["Invoice", "Date", "Shop", "Lines", "Gross Amount", "Tax % / amount", "Discounts", "Final", ""], rows, "No invoices have been posted yet."))}`;
 }
 
