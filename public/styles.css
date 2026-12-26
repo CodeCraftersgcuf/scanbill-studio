@@ -326,15 +326,60 @@ button {
 .sidebar {
   background: var(--paper);
   border-right: 1px solid var(--line);
-  padding: 16px 10px;
+  padding: 12px 10px;
   position: sticky;
   top: 66px;
   height: calc(100vh - 66px);
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.sidebar:hover {
+  scrollbar-color: rgba(100, 120, 116, 0.35) transparent;
+}
+
+.sidebar::-webkit-scrollbar,
+.scroll-table::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.sidebar::-webkit-scrollbar-track,
+.scroll-table::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 99px;
+}
+
+.sidebar:hover::-webkit-scrollbar-thumb {
+  background: rgba(100, 120, 116, 0.35);
+}
+
+.sidebar:hover::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 120, 116, 0.55);
+}
+
+.scroll-table {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 120, 116, 0.35) transparent;
+}
+
+.scroll-table::-webkit-scrollbar-thumb {
+  background: rgba(100, 120, 116, 0.35);
+  border-radius: 99px;
+}
+
+.scroll-table::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 120, 116, 0.55);
 }
 
 .nav-title {
-  padding: 14px 12px 6px;
+  padding: 10px 12px 4px;
   font-size: 10px;
   letter-spacing: 0.12em;
   color: #8ba09a;
@@ -347,8 +392,8 @@ button {
   background: transparent;
   color: #465d58;
   width: 100%;
-  padding: 9px 12px;
-  margin-bottom: 2px;
+  padding: 8px 12px;
+  margin-bottom: 1px;
   border-radius: 10px;
   text-align: left;
   display: flex;
@@ -1430,6 +1475,18 @@ td.num {
 :root[data-sidebar="dark"] .sidebar {
   background: var(--green-dark);
   border-right-color: rgba(255, 255, 255, 0.08);
+}
+:root[data-sidebar="dark"] .sidebar:hover,
+:root[data-theme="dark"] .sidebar:hover {
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+:root[data-sidebar="dark"] .sidebar:hover::-webkit-scrollbar-thumb,
+:root[data-theme="dark"] .sidebar:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+}
+:root[data-sidebar="dark"] .sidebar:hover::-webkit-scrollbar-thumb:hover,
+:root[data-theme="dark"] .sidebar:hover::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.36);
 }
 :root[data-sidebar="dark"] .nav-title {
   color: rgba(255, 255, 255, 0.45);
