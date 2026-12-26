@@ -37,7 +37,15 @@ app.set("trust proxy", 1);
 app.use(helmet({
   crossOriginResourcePolicy: { policy: "same-site" },
   referrerPolicy: { policy: "no-referrer" },
-  contentSecurityPolicy: { directives: { styleSrc: ["'self'", "'unsafe-inline'"], imgSrc: ["'self'", "data:"], frameSrc: ["'self'"], connectSrc: ["'self'"] } },
+  contentSecurityPolicy: {
+    directives: {
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
+      imgSrc: ["'self'", "data:"],
+      frameSrc: ["'self'"],
+      connectSrc: ["'self'"],
+    },
+  },
 }));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
@@ -246,15 +254,28 @@ app.post("/api/users", requireAuth, requireRole("owner", "admin"), asyncRoute(as
   res.status(201).json({ user });
 }));
 app.patch("/api/users/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
-  const input = z.object({ name: z.string().trim().min(2).max(120).optional(), phone: z.string().max(40).nullable().optional(), employeeCode: z.string().max(40).nullable().optional(), territory: z.string().max(120).nullable().optional(), active: z.boolean().optional() }).parse(req.body);
+  const input = z.object({ name: z.string().trim().min(2).max(120).optional(), phone: z.string().max(40).nullable().optional(), employeeCode: z.string().max(40).nullable().optional(), territory: z.string().max(120).nullable().optional(), role: z.enum(["admin", "order_booker", "dsr", "cashier"]).optional(), password: z.string().min(12).max(200).optional(), active: z.boolean().optional() }).parse(req.body);
   const updated = await prisma.$transaction(async (tx) => {
     const existing = await tx.user.findUnique({ where: { id: req.params.id } });
     if (!existing || existing.role === "owner") throw httpError(404, "Staff account not found");
-    const data = { name: input.name, phone: input.phone === undefined ? undefined : optionalText(input.phone, 40), employeeCode: input.employeeCode === undefined ? undefined : optionalText(input.employeeCode, 40), active: input.active };
+    const nextRole = input.role || existing.role;
+    const data = {
+      name: input.name,
+      phone: input.phone === undefined ? undefined : optionalText(input.phone, 40),
+      employeeCode: input.employeeCode === undefined ? undefined : optionalText(input.employeeCode, 40),
+      role: input.role,
+      active: input.active,
+      ...(input.password ? { passwordHash: await bcrypt.hash(input.password, 12) } : {}),
+    };
     const user = await tx.user.update({ where: { id: existing.id }, data });
-    if (existing.role === "dsr" && input.territory !== undefined) await tx.dsrProfile.update({ where: { userId: user.id }, data: { territory: optionalText(input.territory, 120) } });
-    if (existing.role === "order_booker" && input.territory !== undefined) await tx.orderBookerProfile.update({ where: { userId: user.id }, data: { territory: optionalText(input.territory, 120) } });
-    await audit(tx, req.session.user.id, "user.updated", "user", user.id, { fields: Object.keys(input) });
+    if (nextRole === "dsr" && (input.territory !== undefined || input.role === "dsr")) {
+      await tx.dsrProfile.upsert({ where: { userId: user.id }, create: { userId: user.id, territory: optionalText(input.territory, 120) }, update: input.territory !== undefined ? { territory: optionalText(input.territory, 120) } : {} });
+    }
+    if (nextRole === "order_booker" && (input.territory !== undefined || input.role === "order_booker")) {
+      await tx.orderBookerProfile.upsert({ where: { userId: user.id }, create: { userId: user.id, territory: optionalText(input.territory, 120) }, update: input.territory !== undefined ? { territory: optionalText(input.territory, 120) } : {} });
+    }
+    const fields = Object.keys(input).filter((k) => k !== "password");
+    await audit(tx, req.session.user.id, "user.updated", "user", user.id, { fields, ...(input.password ? { passwordReset: true } : {}) });
     return { id: user.id, name: user.name, email: user.email, phone: user.phone, employeeCode: user.employeeCode, role: user.role, active: user.active };
   });
   res.json({ user: updated });
@@ -446,6 +467,17 @@ app.post("/api/schemes", requireAuth, requireRole("owner", "admin"), asyncRoute(
   await audit(prisma, req.session.user.id, "scheme.created", "scheme", scheme.id);
   res.status(201).json({ scheme });
 }));
+app.patch("/api/schemes/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const input = z.object({ name: z.string().trim().min(2).max(120).optional(), description: z.string().max(400).nullable().optional(), active: z.boolean().optional() }).parse(req.body);
+  const existing = await prisma.scheme.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Scheme not found");
+  const scheme = await prisma.$transaction(async (tx) => {
+    const updated = await tx.scheme.update({ where: { id: existing.id }, data: { name: input.name, description: input.description === undefined ? undefined : optionalText(input.description, 400), active: input.active } });
+    await audit(tx, req.session.user.id, "scheme.updated", "scheme", updated.id, { fields: Object.keys(input) });
+    return updated;
+  });
+  res.json({ scheme });
+}));
 app.delete("/api/schemes/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
   const existing = await prisma.scheme.findUnique({ where: { id: req.params.id } });
   if (!existing) throw httpError(404, "Scheme not found");
@@ -503,6 +535,28 @@ app.patch("/api/orders/:id/status", requireAuth, requireRole("owner", "admin", "
   if (order.status === "invoiced") throw httpError(409, "An invoiced order cannot be changed");
   const updated = await prisma.order.update({ where: { id: order.id }, data: { status: input.status } });
   await audit(prisma, req.session.user.id, "order.status.changed", "order", updated.id, { status: input.status });
+  res.json({ order: updated });
+}));
+app.patch("/api/orders/:id", requireAuth, requireRole("owner", "admin", "order_booker", "dsr"), asyncRoute(async (req, res) => {
+  const input = z.object({ notes: z.string().max(500).nullable().optional(), productId: z.string().optional(), quantity: z.number().int().positive().max(1_000_000).optional() }).parse(req.body);
+  const existing = await prisma.order.findUnique({ where: { id: req.params.id }, include: { items: true } });
+  if (!existing || !(await prisma.shop.findFirst({ where: { id: existing.shopId, ...accessibleShopWhere(req.session.user) } }))) throw httpError(404, "Order not found");
+  if (existing.status !== "pending") throw httpError(409, "Only pending orders can be edited");
+  const updated = await prisma.$transaction(async (tx) => {
+    let bookedValue = existing.bookedValue;
+    if (input.productId && input.quantity) {
+      const product = await tx.product.findUnique({ where: { id: input.productId }, include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } } });
+      if (!product?.active) throw httpError(400, "Selected product is unavailable");
+      const rate = amount(product.rates[0]?.pieceRate?.toString() ?? "0", "rate");
+      const lineTotal = rate.mul(input.quantity).toDecimalPlaces(2);
+      await tx.orderItem.deleteMany({ where: { orderId: existing.id } });
+      await tx.orderItem.create({ data: { orderId: existing.id, productId: product.id, quantity: input.quantity, rate, lineTotal } });
+      bookedValue = lineTotal;
+    }
+    const row = await tx.order.update({ where: { id: existing.id }, data: { notes: input.notes === undefined ? undefined : optionalText(input.notes, 500), bookedValue }, include: { items: true } });
+    await audit(tx, req.session.user.id, "order.updated", "order", row.id, { fields: Object.keys(input), bookedValue: bookedValue.toString() });
+    return row;
+  });
   res.json({ order: updated });
 }));
 app.delete("/api/orders/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
@@ -727,6 +781,29 @@ app.patch("/api/payments/:id/review", requireAuth, requireRole("owner", "admin")
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   res.json({ payment });
 }));
+app.patch("/api/payments/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const input = z.object({ method: z.enum(["cash", "bank_transfer", "mobile_wallet", "cheque", "other"]).optional(), amount: z.string().optional(), reference: z.string().max(100).nullable().optional(), paymentDate: z.string().optional(), expectedClearanceAt: z.string().nullable().optional() }).parse(req.body);
+  const existing = await prisma.payment.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Payment not found");
+  if (!["pending", "under_review"].includes(existing.status)) throw httpError(409, "Only pending or under-review payments can be edited");
+  const nextAmount = input.amount !== undefined ? amount(input.amount, "payment amount") : undefined;
+  if (nextAmount && !nextAmount.greaterThan(0)) throw httpError(400, "Payment amount must be greater than zero");
+  const payment = await prisma.$transaction(async (tx) => {
+    const updated = await tx.payment.update({
+      where: { id: existing.id },
+      data: {
+        method: input.method,
+        amount: nextAmount,
+        reference: input.reference === undefined ? undefined : optionalText(input.reference, 100),
+        paymentDate: input.paymentDate ? parseDate(input.paymentDate, "payment date") : undefined,
+        expectedClearanceAt: input.expectedClearanceAt === undefined ? undefined : (input.expectedClearanceAt ? parseDate(input.expectedClearanceAt, "expected clearance date") : null),
+      },
+    });
+    await audit(tx, req.session.user.id, "payment.updated", "payment", updated.id, { fields: Object.keys(input) });
+    return updated;
+  });
+  res.json({ payment });
+}));
 app.delete("/api/payments/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
   const existing = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { proof: true } });
   if (!existing) throw httpError(404, "Payment not found");
@@ -785,6 +862,37 @@ app.patch("/api/returns/:id/review", requireAuth, requireRole("owner", "admin"),
     await audit(tx, req.session.user.id, "return.reviewed", "return", existing.id, { status: input.status });
     return updated;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  res.json({ return: record });
+}));
+app.patch("/api/returns/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const input = z.object({ reason: z.string().trim().min(3).max(500).optional(), amount: z.string().optional(), quantity: z.number().int().positive().max(1_000_000).optional() }).parse(req.body);
+  const existing = await prisma.returnRecord.findUnique({ where: { id: req.params.id }, include: { items: true } });
+  if (!existing) throw httpError(404, "Return not found");
+  if (existing.status !== "pending") throw httpError(409, "Only pending returns can be edited");
+  const nextAmount = input.amount !== undefined ? amount(input.amount, "return amount") : undefined;
+  if (nextAmount && !nextAmount.greaterThan(0)) throw httpError(400, "Return amount must be greater than zero");
+  const record = await prisma.$transaction(async (tx) => {
+    const firstItem = existing.items[0];
+    if (firstItem && (nextAmount !== undefined || input.quantity !== undefined)) {
+      await tx.returnItem.update({
+        where: { id: firstItem.id },
+        data: {
+          ...(nextAmount !== undefined ? { amount: nextAmount } : {}),
+          ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+        },
+      });
+    }
+    const updated = await tx.returnRecord.update({
+      where: { id: existing.id },
+      data: {
+        reason: input.reason,
+        ...(nextAmount !== undefined ? { totalAmount: nextAmount } : {}),
+      },
+      include: { items: true },
+    });
+    await audit(tx, req.session.user.id, "return.updated", "return", updated.id, { fields: Object.keys(input) });
+    return updated;
+  });
   res.json({ return: record });
 }));
 app.delete("/api/returns/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {

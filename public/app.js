@@ -57,11 +57,27 @@ window.addEventListener("popstate", () => {
   state.profileId = route.profileId;
   if (state.user) renderShell();
 });
+const ICONS = {
+  dashboard: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/></svg>',
+  shops: '<svg viewBox="0 0 24 24"><path d="M4 9l1.5-5h13L20 9"/><path d="M4 9a3 3 0 0 0 5.3 1.9A3 3 0 0 0 12 12a3 3 0 0 0 2.7-1.1A3 3 0 0 0 20 9"/><path d="M5 12v8h14v-8"/></svg>',
+  staff: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16 14.5a5 5 0 0 1 5.5 5"/></svg>',
+  products: '<svg viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z"/><path d="M12 12 20 7.5"/><path d="M12 12v9"/><path d="M12 12 4 7.5"/></svg>',
+  bill: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>',
+  scan: '<svg viewBox="0 0 24 24"><path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M7 12h10"/></svg>',
+  orders: '<svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>',
+  returns: '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M20 20v-6a5 5 0 0 0-5-5H4"/></svg>',
+  collections: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/><circle cx="16.5" cy="14" r="1"/></svg>',
+  history: '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>',
+  reports: '<svg viewBox="0 0 24 24"><path d="M4 20h16"/><rect x="6" y="11" width="3" height="6" rx="1"/><rect x="10.5" y="7" width="3" height="10" rx="1"/><rect x="15" y="4" width="3" height="13" rx="1"/></svg>',
+  audit: '<svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5V12c0 5 3.3 8.5 7.5 9.5 4.2-1 7.5-4.5 7.5-9.5V6.5L12 3z"/><path d="m9 12 2 2 4-4"/></svg>',
+  menu: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+  palette: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18h1.5a2 2 0 0 0 0-4H13a1.5 1.5 0 0 1 0-3h3a5 5 0 0 0 5-5 6 6 0 0 0-9-6z"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="9.5" r="1"/></svg>',
+};
 const nav = [
-  ["dashboard", "⌂", "Overview", "All"], ["shops", "▦", "Shops", "All"], ["staff", "♙", "Staff", "Manage"],
-  ["products", "◈", "Rate book", "Manage"], ["bill", "＋", "Create bill", "Work"], ["scan", "▤", "Scan & bill", "Work"],
-  ["orders", "☷", "Orders", "Work"], ["returns", "↩", "Returns", "Work"], ["collections", "◉", "Collections", "Work"], ["history", "▱", "Bill history", "Work"],
-  ["reports", "▥", "Reports", "Insights"], ["audit", "◷", "Audit log", "Insights"],
+  ["dashboard", ICONS.dashboard, "Overview", "Main"], ["shops", ICONS.shops, "Shops", "Main"], ["staff", ICONS.staff, "Staff", "Manage"],
+  ["products", ICONS.products, "Rate book", "Manage"], ["bill", ICONS.bill, "Create bill", "Work"], ["scan", ICONS.scan, "Scan & bill", "Work"],
+  ["orders", ICONS.orders, "Orders", "Work"], ["returns", ICONS.returns, "Returns", "Work"], ["collections", ICONS.collections, "Collections", "Work"], ["history", ICONS.history, "Bill history", "Work"],
+  ["reports", ICONS.reports, "Reports", "Insights"], ["audit", ICONS.audit, "Audit log", "Insights"],
 ];
 const money = (value) => `Rs ${Number(value || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -90,7 +106,22 @@ const isManager = () => ["owner", "admin"].includes(state.user?.role);
 const canCollect = () => ["owner", "admin", "cashier"].includes(state.user?.role);
 const input = (label, name, type = "text", value = "", extra = "") => `<div class="field"><label for="${esc(name)}">${esc(label)}</label><input id="${esc(name)}" name="${esc(name)}" type="${esc(type)}" value="${esc(value)}" ${extra}></div>`;
 const select = (label, name, options, required = false) => `<div class="field"><label for="${esc(name)}">${esc(label)}</label><select id="${esc(name)}" name="${esc(name)}" ${required ? "required" : ""}>${options}</select></div>`;
-function pageHead(title, description, right = "") { return `<header class="page-head"><div><div class="eyebrow">ScanBill Studio</div><h1>${esc(title)}</h1><p>${esc(description)}</p></div>${right}</header>`; }
+function pageHead(title, description = "", right = "") { return `<header class="page-head"><div><h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ""}</div>${right}</header>`; }
+function openModal(title, bodyHtml, { wide = false } = {}) {
+  closeModal();
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.id = "active-modal";
+  backdrop.innerHTML = `<div class="modal-dialog${wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="modal-head"><h3>${esc(title)}</h3><button type="button" class="modal-close" aria-label="Close">×</button></div><div class="modal-body">${bodyHtml}</div></div>`;
+  backdrop.querySelector(".modal-close").onclick = closeModal;
+  backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+  document.body.append(backdrop);
+  return backdrop.querySelector(".modal-body");
+}
+function closeModal() {
+  document.getElementById("active-modal")?.remove();
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 function panel(title, content, subtitle = "") { return `<section class="panel"><div class="panel-head"><div><h2>${esc(title)}</h2>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div></div>${content}</section>`; }
 function statusBadge(value, label) { return `<span class="status ${esc(String(value).toLowerCase())}">${esc(label ?? String(value).replaceAll("_", " "))}</span>`; }
 function activeBadge(isActive) { return statusBadge(isActive ? "cleared" : "rejected", isActive ? "Active" : "Inactive"); }
@@ -145,12 +176,12 @@ async function renderShell() {
   const profileHref = routeHref("profile", state.user.id);
   appRoot.innerHTML = `<header class="topbar">
     <div class="topbar-left">
-      <button type="button" class="icon-btn" id="sidebar-toggle" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-      <a class="wordmark" href="/dashboard" data-nav-link="dashboard"><span class="brand-mark">S</span> <span>ScanBill Studio</span></a>
+      <button type="button" class="icon-btn" id="sidebar-toggle" title="Toggle sidebar" aria-label="Toggle sidebar">${ICONS.menu}</button>
+      <a class="wordmark" href="/dashboard" data-nav-link="dashboard"><span class="brand-mark">S</span> <span>ScanBill</span></a>
     </div>
     <div class="user-area">
       <div class="appearance-wrap">
-        <button type="button" class="icon-btn" id="appearance-btn" title="Theme & sidebar colors" aria-label="Theme and sidebar colors">🎨</button>
+        <button type="button" class="icon-btn" id="appearance-btn" title="Theme & sidebar colors" aria-label="Theme and sidebar colors">${ICONS.palette}</button>
         ${state.themeOpen ? themePopoverHtml() : ""}
       </div>
       <div><span class="user-name">${esc(state.user.name)}</span><span class="role">${esc(state.user.role.replaceAll("_", " "))}</span></div>
@@ -254,12 +285,12 @@ async function showDashboard(main) {
   const to = state.dashboardRange?.to || dateInput(); const from = state.dashboardRange?.from || dateInput(new Date(Date.now() - 6 * 86400000));
   const query = new URLSearchParams({ from, to });
   const [data, performance] = await Promise.all([api(`/api/dashboard?${query}`), isManager() ? api(`/api/dashboard/performance?${query}`) : Promise.resolve(null)]);
-  const right = `<div class="toolbar"><input id="dash-from" type="date" value="${from}"><input id="dash-to" type="date" value="${to}"><button class="btn secondary small" id="dash-refresh">Update</button></div>`;
-  const performancePanels = performance ? `<div style="height:16px"></div><div class="grid two-col">${panel("DSR and order booker performance", table(["Role", "Staff member", "Invoices", "Sales"], performance.staff.map((row) => `<tr><td>${esc(row.role)}</td><td>${esc(row.name)}</td><td>${row.invoices}</td><td>${money(row.sales)}</td></tr>`)))}${panel("Brand sales", table(["Brand", "Sales"], performance.brands.map((row) => `<tr><td>${esc(row.brand)}</td><td>${money(row.sales)}</td></tr>`)))}${panel("Shop outstanding balances", table(["Shop", "Outstanding"], performance.shops.map((row) => `<tr><td>${esc(row.name)}</td><td>${money(row.outstanding)}</td></tr>`)))}</div>` : "";
-  main.innerHTML = `${pageHead("Distributor overview", "A live view of posted sales, orders, collections and balances.", right)}<div class="grid kpi-grid">${[
-    ["Net sales", money(data.totalSales), `${data.invoiceCount} posted invoices`], ["Orders booked", money(data.bookedOrderValue), `${Object.values(data.orders).reduce((n, x) => n + x.count, 0)} orders`],
-    ["Verified collections", money(data.cashAndOnlineCollected), "Cleared cash and online payments"], ["Outstanding", money(data.totalOutstanding), `${data.shopCount} active shops`],
-  ].map(([label, value, foot]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value mono">${esc(value)}</div><div class="kpi-foot">${esc(foot)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Order status", `<div class="pill-row">${Object.entries(data.orders).map(([key, value]) => `<span class="pill">${esc(key)} · ${value.count} · ${money(value.bookedValue)}</span>`).join("") || "No orders in this date range."}</div>`, "Booked order value is separate from invoiced sales.")}${panel("Payments to review", `<div class="kpi-value">${data.unverifiedPayments.count}</div><p class="subtle">${money(data.unverifiedPayments.amount)} pending or under review. These do not reduce shop balances until cleared.</p><button class="btn secondary small" data-goto="collections">Review collections</button>`)}</div>${performancePanels}<div style="height:16px"></div>${panel("Quick actions", `<div class="actions"><button class="btn" data-goto="bill">Create a bill</button><button class="btn secondary" data-goto="scan">Import a document</button><button class="btn secondary" data-goto="collections">Record collection</button></div>`)}`;
+  const right = `<div class="toolbar"><input id="dash-from" type="date" value="${from}"><input id="dash-to" type="date" value="${to}"><button class="btn secondary small" id="dash-refresh">Apply</button></div>`;
+  const performancePanels = performance ? `<div style="height:16px"></div><div class="grid two-col">${panel("Team sales", table(["Role", "Name", "Invoices", "Sales"], performance.staff.map((row) => `<tr><td>${esc(row.role)}</td><td><strong>${esc(row.name)}</strong></td><td class="num">${row.invoices}</td><td class="num">${money(row.sales)}</td></tr>`)))}${panel("Brand sales", table(["Brand", "Sales"], performance.brands.map((row) => `<tr><td><strong>${esc(row.brand)}</strong></td><td class="num">${money(row.sales)}</td></tr>`)))}${panel("Top balances", table(["Shop", "Outstanding"], performance.shops.slice(0, 15).map((row) => `<tr><td>${esc(row.name)}</td><td class="num"><strong>${money(row.outstanding)}</strong></td></tr>`)))}</div>` : "";
+  main.innerHTML = `${pageHead("Overview", "", right)}<div class="grid kpi-grid">${[
+    ["Net sales", money(data.totalSales), `${data.invoiceCount} invoices`], ["Orders booked", money(data.bookedOrderValue), `${Object.values(data.orders).reduce((n, x) => n + x.count, 0)} orders`],
+    ["Collections", money(data.cashAndOnlineCollected), "Cleared payments"], ["Outstanding", money(data.totalOutstanding), `${data.shopCount} active shops`],
+  ].map(([label, value, foot]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value mono">${esc(value)}</div><div class="kpi-foot">${esc(foot)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Orders", `<div class="pill-row">${Object.entries(data.orders).map(([key, value]) => `<span class="pill">${esc(key)} · ${value.count} · ${money(value.bookedValue)}</span>`).join("") || '<span class="muted">No orders in range.</span>'}</div>`)}${panel("Pending payments", `<div class="actions" style="justify-content:space-between"><div><div class="kpi-value" style="margin:0">${data.unverifiedPayments.count}</div><div class="kpi-foot">${money(data.unverifiedPayments.amount)} awaiting review</div></div><button class="btn secondary small" data-goto="collections">Review</button></div>`)}</div>${performancePanels}<div style="height:16px"></div>${panel("Quick actions", `<div class="actions"><button class="btn" data-goto="bill">+ Create bill</button><button class="btn secondary" data-goto="scan">Scan pick list</button><button class="btn secondary" data-goto="collections">Record payment</button></div>`)}`;
   document.getElementById("dash-refresh").onclick = () => { const start = document.getElementById("dash-from").value; const end = document.getElementById("dash-to").value; state.dashboardRange = { from: start, to: end }; renderPage(); };
   main.querySelectorAll("[data-goto]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.goto)));
 }
@@ -271,47 +302,44 @@ async function showShops(main) {
   const dsrs = staff.users.filter((user) => user.role === "dsr");
   const bookers = staff.users.filter((user) => user.role === "order_booker");
   const assigneeOptions = (rows, selected = "") => `<option value="">Unassigned</option>${rows.map((user) => `<option value="${esc(user.id)}" ${user.id === selected ? "selected" : ""}>${esc(user.name)}</option>`).join("")}`;
-  const rows = data.shops.map((shop) => `<tr><td><strong>${esc(shop.name)}</strong><div class="muted">${esc(shop.phone || "No phone")}${shop.territory ? ` · ${esc(shop.territory)}` : ""}</div></td><td>${esc(shop.assignedDsr?.name || "—")}</td><td>${esc(shop.orderBooker?.name || "—")}</td><td class="num">${money(shop.creditLimit)}</td><td class="num"><strong>${money(shop.currentOutstanding)}</strong></td><td>${activeBadge(shop.active)}</td><td><div class="actions"><button class="btn secondary small" data-ledger="${esc(shop.id)}">Ledger</button>${isManager() ? `<button class="btn secondary small" data-edit-shop="${esc(shop.id)}">Edit</button><button class="btn danger small" data-delete-shop="${esc(shop.id)}" data-shop-name="${esc(shop.name)}">Delete</button>` : ""}<button class="btn secondary small" data-schemes="${esc(shop.id)}">Schemes</button></div></td></tr>`);
-  const form = `<form id="shop-form" class="form-grid">${input("Shop name", "name", "text", "", "required")}${input("Owner / contact", "ownerName")}${input("Phone", "phone", "tel")}${input("Territory", "territory")}${input("Credit limit (Rs)", "creditLimit", "number", "0", "min=\"0\" step=\"0.01\"")}${input("Opening balance (Rs)", "openingBalance", "number", "0", "step=\"0.01\"")}${input("Address", "address")}${isManager() ? `<div class="field"><label>Assigned DSR</label><select name="assignedDsrId">${assigneeOptions(dsrs)}</select></div><div class="field"><label>Order Booker</label><select name="orderBookerId">${assigneeOptions(bookers)}</select></div>` : ""}<div class="span-2"><button class="btn" type="submit">Add shop</button></div></form>`;
-  const right = `<input type="search" id="shop-search" class="search-input" placeholder="Search shops, DSR, territory…">`;
-  main.innerHTML = `${pageHead("Shops & credit", "Assignments, credit limits and balances from posted ledger entries.", right)}<div id="shop-ledger"></div><div class="grid two-col" style="margin-top:16px"><div id="shop-table-wrap">${panel("Shop directory", table(["Shop", "DSR", "Order Booker", "Credit limit", "Outstanding", "Status", "Actions"], rows), "Pending payment proofs do not affect the outstanding balance.")}</div>${panel("Add a shop", form)}</div>`;
+  const rows = data.shops.map((shop) => `<tr><td><strong>${esc(shop.name)}</strong><div class="muted">${esc(shop.phone || shop.territory || "—")}</div></td><td>${esc(shop.assignedDsr?.name || "—")}</td><td>${esc(shop.orderBooker?.name || "—")}</td><td class="num">${money(shop.creditLimit)}</td><td class="num"><strong>${money(shop.currentOutstanding)}</strong></td><td>${activeBadge(shop.active)}</td><td><div class="actions"><button class="btn secondary small" data-ledger="${esc(shop.id)}">Ledger</button>${isManager() ? `<button class="btn secondary small" data-edit-shop="${esc(shop.id)}">Edit</button><button class="btn secondary small" data-schemes="${esc(shop.id)}">Schemes</button><button class="btn danger small" data-delete-shop="${esc(shop.id)}" data-shop-name="${esc(shop.name)}">Delete</button>` : `<button class="btn secondary small" data-schemes="${esc(shop.id)}">Schemes</button>`}</div></td></tr>`);
+  const toolbar = `<div class="toolbar"><input type="search" id="shop-search" class="search-input" placeholder="Search shops, DSR…"><button class="btn" id="new-shop-btn">+ Add shop</button></div>`;
+  main.innerHTML = `${pageHead("Shops", `${data.shops.length} total`, toolbar)}<div id="shop-table-wrap">${panel("Directory", table(["Shop", "DSR", "Booker", "Credit limit", "Balance", "Status", "Actions"], rows))}</div>`;
   bindSearch("shop-search", document.getElementById("shop-table-wrap"));
-  document.getElementById("shop-form").onsubmit = async (event) => { event.preventDefault(); try { const body = Object.fromEntries(new FormData(event.currentTarget)); await api("/api/shops", { method: "POST", body }); toast("Shop created"); renderPage(); } catch (e) { toast(e.message, true); } };
-  const target = document.getElementById("shop-ledger");
+  document.getElementById("new-shop-btn").onclick = () => {
+    const body = openModal("Add shop", `<form id="shop-form" class="form-grid">${input("Shop name", "name", "text", "", "required")}${input("Contact person", "ownerName")}${input("Phone", "phone", "tel")}${input("Route / territory", "territory")}${input("Credit limit (Rs)", "creditLimit", "number", "0", 'min="0" step="0.01"')}${input("Opening balance (Rs)", "openingBalance", "number", "0", 'step="0.01"')}${input("Address", "address")}${isManager() ? `<div class="field"><label>DSR</label><select name="assignedDsrId">${assigneeOptions(dsrs)}</select></div><div class="field"><label>Order booker</label><select name="orderBookerId">${assigneeOptions(bookers)}</select></div>` : ""}<div class="span-2 actions" style="margin-top:8px"><button class="btn" type="submit">Create shop</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#shop-form").onsubmit = async (event) => { event.preventDefault(); try { const payload = Object.fromEntries(new FormData(event.currentTarget)); await api("/api/shops", { method: "POST", body: payload }); closeModal(); toast("Shop created"); renderPage(); } catch (e) { toast(e.message, true); } };
+  };
   main.querySelectorAll("[data-ledger]").forEach((button) => button.addEventListener("click", async () => {
     try {
       const detail = await api(`/api/shops/${button.dataset.ledger}`);
-      const history = table(["Date", "Description", "Debit", "Credit"], detail.ledger.map((row) => `<tr><td>${dateText(row.occurredAt)}</td><td>${esc(row.description)}</td><td class="num">${money(row.debit)}</td><td class="num">${money(row.credit)}</td></tr>`));
-      const content = `<div class="pill-row"><span class="pill">Purchases ${money(detail.totals.purchases)}</span><span class="pill">Approved returns ${money(detail.totals.returns)}</span><span class="pill">Verified payments ${money(detail.totals.verifiedPayments)}</span></div><div style="height:12px"></div>${history}`;
-      target.innerHTML = panel(`${esc(detail.shop.name)} · ${money(detail.currentOutstanding)} outstanding`, content);
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      const history = table(["Date", "Entry", "Debit", "Credit"], detail.ledger.map((row) => `<tr><td>${dateText(row.occurredAt)}</td><td>${esc(row.description)}</td><td class="num">${money(row.debit)}</td><td class="num">${money(row.credit)}</td></tr>`));
+      openModal(`${detail.shop.name} · ${money(detail.currentOutstanding)}`, `<div class="pill-row" style="margin-bottom:12px"><span class="pill">Sales ${money(detail.totals.purchases)}</span><span class="pill">Returns ${money(detail.totals.returns)}</span><span class="pill">Paid ${money(detail.totals.verifiedPayments)}</span></div>${history}`, { wide: true });
     } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-edit-shop]").forEach((button) => button.addEventListener("click", async () => {
     try {
       const detail = await api(`/api/shops/${button.dataset.editShop}`); const shop = detail.shop;
-      const editForm = `<form id="edit-shop-form" class="form-grid">${input("Shop name", "name", "text", shop.name)}${input("Owner / contact", "ownerName", "text", shop.ownerName || "")}${input("Phone", "phone", "tel", shop.phone || "")}${input("Territory", "territory", "text", shop.territory || "")}${input("Credit limit (Rs)", "creditLimit", "number", shop.creditLimit, "min=\"0\" step=\"0.01\"")}${input("Address", "address", "text", shop.address || "")}<div class="field"><label>Assigned DSR</label><select name="assignedDsrId">${assigneeOptions(dsrs, shop.assignedDsrId)}</select></div><div class="field"><label>Order Booker</label><select name="orderBookerId">${assigneeOptions(bookers, shop.orderBookerId)}</select></div><label class="checkbox-row span-2"><input type="checkbox" name="active" ${shop.active ? "checked" : ""}> Active shop</label><div class="span-2 actions"><button class="btn">Save shop</button><button type="button" class="btn secondary" id="cancel-edit-shop">Cancel</button></div></form>`;
-      target.innerHTML = panel(`Edit ${esc(shop.name)}`, editForm);
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
-      document.getElementById("cancel-edit-shop").onclick = () => target.innerHTML = "";
-      document.getElementById("edit-shop-form").onsubmit = async (event) => {
+      const body = openModal(`Edit ${shop.name}`, `<form id="edit-shop-form" class="form-grid">${input("Shop name", "name", "text", shop.name, "required")}${input("Contact person", "ownerName", "text", shop.ownerName || "")}${input("Phone", "phone", "tel", shop.phone || "")}${input("Route / territory", "territory", "text", shop.territory || "")}${input("Credit limit (Rs)", "creditLimit", "number", shop.creditLimit, 'min="0" step="0.01"')}${input("Address", "address", "text", shop.address || "")}<div class="field"><label>DSR</label><select name="assignedDsrId">${assigneeOptions(dsrs, shop.assignedDsrId)}</select></div><div class="field"><label>Order booker</label><select name="orderBookerId">${assigneeOptions(bookers, shop.orderBookerId)}</select></div><label class="checkbox-row span-2"><input type="checkbox" name="active" ${shop.active ? "checked" : ""}> Active</label><div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+      body.querySelector("[data-close-modal]").onclick = closeModal;
+      body.querySelector("#edit-shop-form").onsubmit = async (event) => {
         event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget)); values.active = event.currentTarget.elements.active.checked;
-        try { await api(`/api/shops/${shop.id}`, { method: "PATCH", body: values }); toast("Shop updated"); renderPage(); } catch (e) { toast(e.message, true); }
+        try { await api(`/api/shops/${shop.id}`, { method: "PATCH", body: values }); closeModal(); toast("Shop updated"); renderPage(); } catch (e) { toast(e.message, true); }
       };
     } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-delete-shop]").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm(`Delete shop "${button.dataset.shopName}"?\n\nIf it has invoices or payments, it will be archived (marked inactive) instead.`)) return;
+    if (!confirm(`Delete "${button.dataset.shopName}"?\nLinked shops will be archived instead.`)) return;
     try { const res = await api(`/api/shops/${button.dataset.deleteShop}`, { method: "DELETE" }); toast(res.message || "Shop deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-schemes]").forEach((button) => button.addEventListener("click", async () => {
     try {
       const result = await api(`/api/schemes?shopId=${encodeURIComponent(button.dataset.schemes)}`);
-      const controls = result.schemes.map((scheme) => `<label class="checkbox-row"><input type="checkbox" data-scheme-id="${esc(scheme.id)}" ${scheme.enabledForShop ? "checked" : ""}> ${esc(scheme.name)}</label>`).join("");
-      target.innerHTML = panel("Shop scheme settings", controls || "No active schemes have been configured.");
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
-      target.querySelectorAll("[data-scheme-id]").forEach((toggle) => toggle.addEventListener("change", async () => {
-        try { await api(`/api/shops/${button.dataset.schemes}/schemes/${toggle.dataset.schemeId}`, { method: "PUT", body: { enabled: toggle.checked } }); toast("Shop scheme setting saved"); }
+      const controls = result.schemes.map((scheme) => `<label class="checkbox-row" style="margin:8px 0"><input type="checkbox" data-scheme-id="${esc(scheme.id)}" ${scheme.enabledForShop ? "checked" : ""}> ${esc(scheme.name)}</label>`).join("");
+      const body = openModal("Shop schemes", controls || '<p class="muted">No active schemes configured.</p>');
+      body.querySelectorAll("[data-scheme-id]").forEach((toggle) => toggle.addEventListener("change", async () => {
+        try { await api(`/api/shops/${button.dataset.schemes}/schemes/${toggle.dataset.schemeId}`, { method: "PUT", body: { enabled: toggle.checked } }); toast("Saved"); }
         catch (e) { toggle.checked = !toggle.checked; toast(e.message, true); }
       }));
     } catch (e) { toast(e.message, true); }
@@ -319,31 +347,35 @@ async function showShops(main) {
 }
 
 async function showStaff(main) {
-  if (!isManager()) throw new Error("Only an owner or administrator can manage staff.");
+  if (!isManager()) throw new Error("Only owners and administrators can manage staff.");
   const data = await api("/api/users");
-  const rows = data.users.map((user) => `<tr><td><strong>${esc(user.name)}</strong><div class="muted">${esc(user.email)}</div></td><td>${esc(user.employeeCode || "—")}</td><td>${esc(user.phone || "—")}</td><td>${esc(user.role.replaceAll("_", " "))}<div class="muted">${esc(user.dsrProfile?.territory || user.orderBooker?.territory || "")}</div></td><td>${activeBadge(user.active)}</td><td><div class="actions"><a class="btn secondary small" href="${routeHref("profile", user.id)}" data-profile="${esc(user.id)}">Profile</a><button class="btn secondary small" data-edit-user="${esc(user.id)}">Edit</button><button class="btn secondary small" data-toggle-user="${esc(user.id)}" data-active="${user.active}">${user.active ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-user="${esc(user.id)}" data-user-name="${esc(user.name)}">Delete</button></div></td></tr>`);
-  const roleOptions = `<option value="dsr">DSR / Sales representative</option><option value="order_booker">Order Booker</option><option value="cashier">Cashier / collection operator</option><option value="admin">Administrator</option>`;
-  main.innerHTML = `${pageHead("Staff profiles", "Manage staff access, territories and employee codes.", `<input type="search" id="staff-search" class="search-input" placeholder="Search staff, role, territory…">`)}<div id="staff-edit-wrap"></div><div id="staff-table-wrap">${panel("Team members", table(["Staff member", "Code", "Phone", "Role", "Status", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Create staff account", `<form id="staff-form" class="form-grid">${input("Full name", "name", "text", "", "required")}${input("Email", "email", "email", "", "required")}${input("Phone", "phone", "tel")}${input("Employee code", "employeeCode")}${select("Role", "role", roleOptions, true)}${input("Territory (DSR / booker)", "territory")}${input("Initial password (12+ characters)", "password", "password", "", "required minlength=\"12\"")}<div class="span-2"><button class="btn" type="submit">Create account</button></div></form>`)}`;
+  const roleOptions = (selected = "dsr") => [["dsr", "DSR"], ["order_booker", "Order booker"], ["cashier", "Cashier"], ["admin", "Admin"]].map(([v, l]) => `<option value="${v}" ${v === selected ? "selected" : ""}>${l}</option>`).join("");
+  const rows = data.users.map((user) => `<tr><td><strong>${esc(user.name)}</strong><div class="muted">${esc(user.email)}</div></td><td>${esc(user.employeeCode || "—")}</td><td>${esc(user.phone || "—")}</td><td>${esc(user.role.replaceAll("_", " "))}<div class="muted">${esc(user.dsrProfile?.territory || user.orderBooker?.territory || "")}</div></td><td>${activeBadge(user.active)}</td><td><div class="actions"><a class="btn secondary small" href="${routeHref("profile", user.id)}" data-profile="${esc(user.id)}">Profile</a><button class="btn secondary small" data-edit-user="${esc(user.id)}">Edit</button><button class="btn secondary small" data-toggle-user="${esc(user.id)}" data-active="${user.active}">${user.active ? "Disable" : "Enable"}</button><button class="btn danger small" data-delete-user="${esc(user.id)}" data-user-name="${esc(user.name)}">Delete</button></div></td></tr>`);
+  const toolbar = `<div class="toolbar"><input type="search" id="staff-search" class="search-input" placeholder="Search staff, role…"><button class="btn" id="new-staff-btn">+ Add staff</button></div>`;
+  main.innerHTML = `${pageHead("Staff", `${data.users.length} accounts`, toolbar)}<div id="staff-table-wrap">${panel("Team", table(["Name", "Code", "Phone", "Role", "Status", "Actions"], rows))}</div>`;
   bindSearch("staff-search", document.getElementById("staff-table-wrap"));
-  document.getElementById("staff-form").onsubmit = async (event) => { event.preventDefault(); try { const body = Object.fromEntries(new FormData(event.currentTarget)); await api("/api/users", { method: "POST", body }); toast("Staff account created"); renderPage(); } catch (e) { toast(e.message, true); } };
+  document.getElementById("new-staff-btn").onclick = () => {
+    const body = openModal("Add staff account", `<form id="staff-form" class="form-grid">${input("Full name", "name", "text", "", "required")}${input("Email", "email", "email", "", "required")}${input("Phone", "phone", "tel")}${input("Employee code", "employeeCode")}${select("Role", "role", roleOptions(), true)}${input("Territory", "territory")}${input("Password (12+ chars)", "password", "password", "", 'required minlength="12"')}<div class="span-2 actions" style="margin-top:8px"><button class="btn" type="submit">Create</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#staff-form").onsubmit = async (event) => { event.preventDefault(); try { const payload = Object.fromEntries(new FormData(event.currentTarget)); await api("/api/users", { method: "POST", body: payload }); closeModal(); toast("Staff created"); renderPage(); } catch (e) { toast(e.message, true); } };
+  };
   main.querySelectorAll("[data-edit-user]").forEach((button) => button.addEventListener("click", () => {
     const user = data.users.find((u) => u.id === button.dataset.editUser); if (!user) return;
     const territory = user.dsrProfile?.territory || user.orderBooker?.territory || "";
-    const wrap = document.getElementById("staff-edit-wrap");
-    wrap.innerHTML = `<div style="margin-bottom:16px">${panel(`Edit ${esc(user.name)}`, `<form id="edit-staff-form" class="form-grid">${input("Full name", "name", "text", user.name, "required")}${input("Phone", "phone", "tel", user.phone || "")}${input("Employee code", "employeeCode", "text", user.employeeCode || "")}${input("Territory", "territory", "text", territory)}<label class="checkbox-row span-2"><input type="checkbox" name="active" ${user.active ? "checked" : ""}> Active account</label><div class="span-2 actions"><button class="btn">Save changes</button><button type="button" class="btn secondary" id="cancel-edit-staff">Cancel</button></div></form>`)}</div>`;
-    wrap.scrollIntoView({ behavior: "smooth", block: "start" });
-    document.getElementById("cancel-edit-staff").onclick = () => wrap.innerHTML = "";
-    document.getElementById("edit-staff-form").onsubmit = async (event) => {
+    const body = openModal(`Edit ${user.name}`, `<form id="edit-staff-form" class="form-grid">${input("Full name", "name", "text", user.name, "required")}${input("Phone", "phone", "tel", user.phone || "")}${input("Employee code", "employeeCode", "text", user.employeeCode || "")}${select("Role", "role", roleOptions(user.role), true)}${input("Territory", "territory", "text", territory)}${input("New password (optional, 12+ chars)", "password", "password", "", 'minlength="12" placeholder="Leave blank to keep"')}<label class="checkbox-row span-2"><input type="checkbox" name="active" ${user.active ? "checked" : ""}> Active</label><div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#edit-staff-form").onsubmit = async (event) => {
       event.preventDefault();
-      const body = Object.fromEntries(new FormData(event.currentTarget));
-      body.active = event.currentTarget.elements.active.checked;
-      try { await api(`/api/users/${user.id}`, { method: "PATCH", body }); toast("Staff profile updated"); renderPage(); } catch (e) { toast(e.message, true); }
+      const payload = Object.fromEntries(new FormData(event.currentTarget));
+      payload.active = event.currentTarget.elements.active.checked;
+      if (!payload.password) delete payload.password;
+      try { await api(`/api/users/${user.id}`, { method: "PATCH", body: payload }); closeModal(); toast("Staff updated"); renderPage(); } catch (e) { toast(e.message, true); }
     };
   }));
-  main.querySelectorAll("[data-toggle-user]").forEach((button) => button.addEventListener("click", async () => { const active = button.dataset.active !== "true"; try { await api(`/api/users/${button.dataset.toggleUser}`, { method: "PATCH", body: { active } }); toast(active ? "Account activated" : "Account deactivated"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-toggle-user]").forEach((button) => button.addEventListener("click", async () => { const active = button.dataset.active !== "true"; try { await api(`/api/users/${button.dataset.toggleUser}`, { method: "PATCH", body: { active } }); toast(active ? "Enabled" : "Disabled"); renderPage(); } catch (e) { toast(e.message, true); } }));
   main.querySelectorAll("[data-delete-user]").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm(`Delete staff member "${button.dataset.userName}"?\n\nIf they have linked records, the account will be deactivated instead.`)) return;
-    try { const res = await api(`/api/users/${button.dataset.deleteUser}`, { method: "DELETE" }); toast(res.message || "Staff account removed"); renderPage(); } catch (e) { toast(e.message, true); }
+    if (!confirm(`Delete "${button.dataset.userName}"?\nLinked accounts will be deactivated instead.`)) return;
+    try { const res = await api(`/api/users/${button.dataset.deleteUser}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-profile]").forEach((link) => link.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1) return;
@@ -354,38 +386,60 @@ async function showStaff(main) {
 
 async function showProducts(main) {
   const [{ products }, { schemes }] = await Promise.all([api("/api/products"), api("/api/schemes")]);
-  const rows = products.map((product) => `<tr><td><strong>${esc(product.brand.name)}</strong></td><td>${esc(product.name)}</td><td>${esc(product.sku)}</td><td class="num">${product.piecesPerCarton}</td><td class="num">${money(product.rates[0]?.pieceRate)}</td><td class="num">${money(product.rates[0]?.cartonRate)}</td><td>${dateText(product.rates[0]?.effectiveAt)}</td><td>${activeBadge(product.active)}</td><td><div class="actions">${isManager() ? `<button class="btn secondary small" data-edit-product="${esc(product.id)}">Edit / Rates</button><button class="btn danger small" data-delete-product="${esc(product.id)}" data-product-name="${esc(product.name)}">Delete</button>` : ""}</div></td></tr>`);
-  const schemeRows = schemes.map((scheme) => `<tr><td><strong>${esc(scheme.name)}</strong></td><td>${scheme.products.map((row) => `${esc(row.product.name)} · ${row.freePieces} free · ${row.discountPercent}%`).join("; ")}</td><td>${activeBadge(scheme.active)}</td><td>${isManager() ? `<button class="btn danger small" data-delete-scheme="${esc(scheme.id)}" data-scheme-name="${esc(scheme.name)}">Delete</button>` : ""}</td></tr>`);
-  const form = `<form id="product-form" class="form-grid">${input("Brand", "brand", "text", "", "required")}${input("Product name", "name", "text", "", "required")}${input("SKU", "sku", "text", "", "required")}${input("Pieces per carton", "piecesPerCarton", "number", "1", "min=\"1\" required")}${input("Piece rate (Rs)", "pieceRate", "number", "0", "min=\"0\" step=\"0.0001\" required")}${input("Carton rate (Rs)", "cartonRate", "number", "0", "min=\"0\" step=\"0.01\"")}${input("Rate effective date", "effectiveAt", "date", dateInput())}<div class="span-2"><button class="btn" type="submit">Add to rate book</button></div></form>`;
-  const schemeForm = `<form id="scheme-form" class="form-grid">${input("Scheme name", "name", "text", "", "required")}${select("Product", "productId", `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`, true)}${input("Free pieces per billed line", "freePieces", "number", "0", "min=\"0\" step=\"1\"")}${input("Optional discount %", "discountPercent", "number", "0", "min=\"0\" max=\"100\" step=\"0.001\"")}<div class="span-2"><button class="btn secondary">Create optional scheme</button></div></form>`;
-  main.innerHTML = `${pageHead("Product rate book", "Brand catalogue with effective, historical carton and piece rates.", `<input type="search" id="product-search" class="search-input" placeholder="Search brand, product, SKU…">`)}<div id="product-edit-wrap"></div><div id="product-table-wrap">${panel("Current catalogue", table(["Brand", "Product", "SKU", "Pcs / carton", "Piece rate", "Carton rate", "Effective", "Status", "Actions"], rows))}</div><div style="height:16px"></div>${isManager() ? panel("Add product and starting rate", form) : ""}<div style="height:16px"></div>${panel("Optional schemes", table(["Scheme", "Product rule", "Status", ""], schemeRows, "No schemes yet."))}${isManager() ? `<div style="height:16px"></div>${panel("Create a scheme rule", schemeForm, "Schemes are off by default. Enable a scheme for a shop and select it on each bill.")}` : ""}`;
+  const rows = products.map((product) => `<tr><td><strong>${esc(product.brand.name)}</strong></td><td>${esc(product.name)}</td><td class="mono">${esc(product.sku)}</td><td class="num">${product.piecesPerCarton}</td><td class="num">${money(product.rates[0]?.pieceRate)}</td><td class="num">${money(product.rates[0]?.cartonRate)}</td><td>${dateText(product.rates[0]?.effectiveAt)}</td><td>${activeBadge(product.active)}</td><td><div class="actions">${isManager() ? `<button class="btn secondary small" data-edit-product="${esc(product.id)}">Edit</button><button class="btn secondary small" data-rate-history="${esc(product.id)}" data-product-name="${esc(product.name)}">Rates</button><button class="btn danger small" data-delete-product="${esc(product.id)}" data-product-name="${esc(product.name)}">Delete</button>` : ""}</div></td></tr>`);
+  const schemeRows = schemes.map((scheme) => `<tr><td><strong>${esc(scheme.name)}</strong>${scheme.description ? `<div class="muted">${esc(scheme.description)}</div>` : ""}</td><td>${scheme.products.map((row) => `${esc(row.product.name)} · ${row.freePieces} free · ${row.discountPercent}%`).join("; ")}</td><td>${activeBadge(scheme.active)}</td><td><div class="actions">${isManager() ? `<button class="btn secondary small" data-edit-scheme="${esc(scheme.id)}">Edit</button><button class="btn danger small" data-delete-scheme="${esc(scheme.id)}" data-scheme-name="${esc(scheme.name)}">Delete</button>` : ""}</div></td></tr>`);
+  const toolbar = `<div class="toolbar"><input type="search" id="product-search" class="search-input" placeholder="Search brand, product, SKU…">${isManager() ? `<button class="btn secondary" id="new-scheme-btn">+ Scheme</button><button class="btn" id="new-product-btn">+ Product</button>` : ""}</div>`;
+  main.innerHTML = `${pageHead("Rate book", `${products.length} products`, toolbar)}<div id="product-table-wrap">${panel("Products", table(["Brand", "Product", "SKU", "Pcs/CS", "Piece rate", "Carton rate", "Effective", "Status", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Schemes", table(["Scheme", "Rule", "Status", "Actions"], schemeRows, "No schemes configured."))}`;
   bindSearch("product-search", document.getElementById("product-table-wrap"));
-  const productForm = document.getElementById("product-form");
-  if (productForm) productForm.onsubmit = async (event) => { event.preventDefault(); const body = Object.fromEntries(new FormData(event.currentTarget)); body.piecesPerCarton = Number(body.piecesPerCarton); try { await api("/api/products", { method: "POST", body }); toast("Product and rate added"); renderPage(); } catch (e) { toast(e.message, true); } };
+  const newProdBtn = document.getElementById("new-product-btn");
+  if (newProdBtn) newProdBtn.onclick = () => {
+    const body = openModal("Add product", `<form id="product-form" class="form-grid">${input("Brand", "brand", "text", "", "required")}${input("Product name", "name", "text", "", "required")}${input("SKU", "sku", "text", "", "required")}${input("Pcs per carton", "piecesPerCarton", "number", "1", 'min="1" required')}${input("Piece rate (Rs)", "pieceRate", "number", "0", 'min="0" step="0.0001" required')}${input("Carton rate (Rs)", "cartonRate", "number", "0", 'min="0" step="0.01"')}${input("Effective date", "effectiveAt", "date", dateInput())}<div class="span-2 actions" style="margin-top:8px"><button class="btn" type="submit">Add product</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#product-form").onsubmit = async (event) => { event.preventDefault(); const payload = Object.fromEntries(new FormData(event.currentTarget)); payload.piecesPerCarton = Number(payload.piecesPerCarton); try { await api("/api/products", { method: "POST", body: payload }); closeModal(); toast("Product added"); renderPage(); } catch (e) { toast(e.message, true); } };
+  };
+  const newSchemeBtn = document.getElementById("new-scheme-btn");
+  if (newSchemeBtn) newSchemeBtn.onclick = () => {
+    const body = openModal("Add scheme", `<form id="scheme-form" class="form-grid">${input("Scheme name", "name", "text", "", "required")}${select("Product", "productId", `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`, true)}${input("Free pieces", "freePieces", "number", "0", 'min="0" step="1"')}${input("Discount %", "discountPercent", "number", "0", 'min="0" max="100" step="0.001"')}${input("Notes", "description")}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Create scheme</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#scheme-form").onsubmit = async (event) => { event.preventDefault(); const payload = Object.fromEntries(new FormData(event.currentTarget)); try { await api("/api/schemes", { method: "POST", body: { name: payload.name, description: payload.description, productRules: [{ productId: payload.productId, freePieces: Number(payload.freePieces || 0), discountPercent: payload.discountPercent || "0" }] } }); closeModal(); toast("Scheme created"); renderPage(); } catch (e) { toast(e.message, true); } };
+  };
   main.querySelectorAll("[data-edit-product]").forEach((button) => button.addEventListener("click", () => {
     const product = products.find((p) => p.id === button.dataset.editProduct); if (!product) return;
-    const wrap = document.getElementById("product-edit-wrap");
     const rate = product.rates[0] || {};
-    wrap.innerHTML = `<div style="margin-bottom:16px">${panel(`Edit ${esc(product.name)}`, `<form id="edit-product-form" class="form-grid">${input("Brand", "brand", "text", product.brand.name, "required")}${input("Product name", "name", "text", product.name, "required")}${input("SKU", "sku", "text", product.sku, "required")}${input("Pieces per carton", "piecesPerCarton", "number", product.piecesPerCarton, "min=\"1\" required")}${input("New piece rate (Rs)", "pieceRate", "number", rate.pieceRate || "0", "min=\"0\" step=\"0.0001\"")}${input("New carton rate (Rs)", "cartonRate", "number", rate.cartonRate || "0", "min=\"0\" step=\"0.01\"")}${input("Rate effective date", "effectiveAt", "date", dateInput())}<div class="span-2 actions"><button class="btn">Save product & rate</button><button type="button" class="btn secondary" id="cancel-edit-product">Cancel</button></div></form>`, "Posted invoices keep their historical prices.")}</div>`;
-    wrap.scrollIntoView({ behavior: "smooth", block: "start" });
-    document.getElementById("cancel-edit-product").onclick = () => wrap.innerHTML = "";
-    document.getElementById("edit-product-form").onsubmit = async (event) => {
+    const body = openModal(`Edit ${product.name}`, `<form id="edit-product-form" class="form-grid">${input("Brand", "brand", "text", product.brand.name, "required")}${input("Product name", "name", "text", product.name, "required")}${input("SKU", "sku", "text", product.sku, "required")}${input("Pcs per carton", "piecesPerCarton", "number", product.piecesPerCarton, 'min="1" required')}${input("Piece rate (Rs)", "pieceRate", "number", rate.pieceRate || "0", 'min="0" step="0.0001"')}${input("Carton rate (Rs)", "cartonRate", "number", rate.cartonRate || "0", 'min="0" step="0.01"')}${input("Effective date", "effectiveAt", "date", dateInput())}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#edit-product-form").onsubmit = async (event) => {
       event.preventDefault();
-      const body = Object.fromEntries(new FormData(event.currentTarget));
-      body.piecesPerCarton = Number(body.piecesPerCarton);
-      try { await api(`/api/products/${product.id}`, { method: "PATCH", body }); toast("Product and rate updated"); renderPage(); } catch (e) { toast(e.message, true); }
+      const payload = Object.fromEntries(new FormData(event.currentTarget));
+      payload.piecesPerCarton = Number(payload.piecesPerCarton);
+      try { await api(`/api/products/${product.id}`, { method: "PATCH", body: payload }); closeModal(); toast("Product updated"); renderPage(); } catch (e) { toast(e.message, true); }
+    };
+  }));
+  main.querySelectorAll("[data-rate-history]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      const { rates } = await api(`/api/products/${button.dataset.rateHistory}/rates`);
+      openModal(`Rate history · ${button.dataset.productName}`, table(["Effective", "Piece rate", "Carton rate"], rates.map((r) => `<tr><td>${dateText(r.effectiveAt)}</td><td class="num">${money(r.pieceRate)}</td><td class="num">${money(r.cartonRate)}</td></tr>`), "No rate history."));
+    } catch (e) { toast(e.message, true); }
+  }));
+  main.querySelectorAll("[data-edit-scheme]").forEach((button) => button.addEventListener("click", () => {
+    const scheme = schemes.find((s) => s.id === button.dataset.editScheme); if (!scheme) return;
+    const body = openModal(`Edit ${scheme.name}`, `<form id="edit-scheme-form" class="form-grid">${input("Scheme name", "name", "text", scheme.name, "required")}${input("Notes", "description", "text", scheme.description || "")}<label class="checkbox-row span-2"><input type="checkbox" name="active" ${scheme.active ? "checked" : ""}> Active</label><div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#edit-scheme-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const payload = Object.fromEntries(new FormData(event.currentTarget));
+      payload.active = event.currentTarget.elements.active.checked;
+      try { await api(`/api/schemes/${scheme.id}`, { method: "PATCH", body: payload }); closeModal(); toast("Scheme updated"); renderPage(); } catch (e) { toast(e.message, true); }
     };
   }));
   main.querySelectorAll("[data-delete-product]").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm(`Delete product "${button.dataset.productName}"?\n\nIf used in invoices/orders, it will be archived instead.`)) return;
-    try { const res = await api(`/api/products/${button.dataset.deleteProduct}`, { method: "DELETE" }); toast(res.message || "Product removed"); renderPage(); } catch (e) { toast(e.message, true); }
+    if (!confirm(`Delete "${button.dataset.productName}"?\nUsed products will be archived instead.`)) return;
+    try { const res = await api(`/api/products/${button.dataset.deleteProduct}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-delete-scheme]").forEach((button) => button.addEventListener("click", async () => {
     if (!confirm(`Delete scheme "${button.dataset.schemeName}"?`)) return;
-    try { const res = await api(`/api/schemes/${button.dataset.deleteScheme}`, { method: "DELETE" }); toast(res.message || "Scheme deleted"); renderPage(); } catch (e) { toast(e.message, true); }
+    try { const res = await api(`/api/schemes/${button.dataset.deleteScheme}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
-  const schemeFormEl = document.getElementById("scheme-form");
-  if (schemeFormEl) schemeFormEl.onsubmit = async (event) => { event.preventDefault(); const body = Object.fromEntries(new FormData(event.currentTarget)); try { await api("/api/schemes", { method: "POST", body: { name: body.name, productRules: [{ productId: body.productId, freePieces: Number(body.freePieces || 0), discountPercent: body.discountPercent || "0" }] } }); toast("Scheme created; assign it to shops to make it available"); renderPage(); } catch (e) { toast(e.message, true); } };
 }
 async function showBill(main) {
   const [{ shops }, { products }] = await Promise.all([api("/api/shops"), api("/api/products")]);
@@ -404,7 +458,7 @@ async function showBill(main) {
     const schemeBenefit = schemeRule ? `${schemeRule.freePieces} free · ${money(schemeDiscount)} discount` : schemeEnabled ? "Not applicable" : "None";
     return `<div class="line-editor" data-line="${index}"><div class="field"><label>Product</label><select data-line-field="productId"><option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}" ${line.productId === p.id ? "selected" : ""}>${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}</select></div><div class="field"><label>Cartons</label><input type="number" min="0" step="1" data-line-field="cartons" value="${esc(line.cartons ?? 0)}"></div><div class="field"><label>Loose pieces</label><input type="number" min="0" step="1" data-line-field="pieces" value="${esc(line.pieces ?? 1)}"></div><div class="field"><label>Qty (pieces)</label><input readonly value="${quantity}" title="${product ? `${quantity} pieces; ${product.piecesPerCarton} pieces per carton` : "Choose a product"}"></div><div class="field"><label>Rate (Rs / pc)</label><input type="number" min="0" step="0.0001" data-line-field="unitRate" value="${esc(line.unitRate)}"></div><div class="field"><label>Gross Amount</label><input readonly value="${money(gross)}"></div><div class="field"><label>Tax %</label><input readonly value="${taxRate().toFixed(3)}%"></div><div class="field"><label>Tax Amount</label><input readonly value="${money(lineTax)}"></div><div class="field"><label>Scheme benefit</label><div class="pill">${esc(schemeBenefit)}</div></div><div class="field"><label>Manual discount (Rs)</label><input type="number" min="0" step="0.01" data-line-field="discountAmount" value="${esc(line.discountAmount || 0)}"></div><button class="btn danger small remove-line" title="Remove line" data-index="${index}">×</button></div>`;
   }).join("");
-  main.innerHTML = `${pageHead("Create a bill", "Select rates, apply manual cuts or optional schemes, and post a tax-inclusive invoice.")}<form id="bill-form"><div class="grid two-col"><div class="panel"><div class="panel-head"><div><h2>Bill details</h2><p>Historical invoices keep their original rates.</p></div></div>${select("Shop", "shopId", shopOptions)}<label class="checkbox-row"><input type="checkbox" id="custom-shop"> Create a new shop while billing</label><div id="custom-shop-fields" class="hidden form-grid">${input("Shop name", "customName")}${input("Contact name", "customOwner")}${input("Phone", "customPhone", "tel")}${input("Address", "customAddress")}</div><hr class="divider"><div class="panel-head"><div><h2>Products</h2><p>Tax % and Tax Amount appear directly beside Gross Amount.</p></div><button class="btn secondary small" type="button" id="add-line">+ Add line</button></div><div id="bill-lines">${lineRows()}</div><hr class="divider"><div class="form-grid">${input("Tax %", "taxPercent", "number", "0", "min=\"0\" max=\"100\" step=\"0.001\"")}${input("Bill discount (Rs)", "discountAmount", "number", "0", "min=\"0\" step=\"0.01\"")}</div><label class="checkbox-row"><input type="checkbox" id="use-schemes"> Enable an applicable customer scheme for this bill</label><div class="field"><label for="bill-scheme">Selected shop scheme</label><select id="bill-scheme" disabled><option value="">Choose a shop first</option></select></div><div class="field"><label for="bill-notes">Notes</label><input id="bill-notes" name="notes" maxlength="500"></div></div><div><div id="bill-preview"></div><div style="height:14px"></div>${panel("Posting rules", `<p class="subtle">Posting records an immutable invoice and adds its net amount to the shop ledger in one database transaction. To correct a posted bill, submit a sales return.</p><button class="btn" type="submit" style="width:100%">Post invoice</button>`)}</div></div></form>`;
+  main.innerHTML = `${pageHead("Create bill")}<form id="bill-form"><div class="grid two-col"><div class="panel"><div class="panel-head"><h2>Customer</h2></div>${select("Shop", "shopId", shopOptions)}<label class="checkbox-row"><input type="checkbox" id="custom-shop"> New shop</label><div id="custom-shop-fields" class="hidden form-grid">${input("Shop name", "customName")}${input("Contact name", "customOwner")}${input("Phone", "customPhone", "tel")}${input("Address", "customAddress")}</div><hr class="divider"><div class="panel-head"><h2>Line items</h2><button class="btn secondary small" type="button" id="add-line">+ Add line</button></div><div id="bill-lines">${lineRows()}</div><hr class="divider"><div class="form-grid">${input("Tax %", "taxPercent", "number", "0", 'min="0" max="100" step="0.001"')}${input("Bill discount (Rs)", "discountAmount", "number", "0", 'min="0" step="0.01"')}</div><label class="checkbox-row"><input type="checkbox" id="use-schemes"> Apply shop scheme</label><div class="field"><label for="bill-scheme">Scheme</label><select id="bill-scheme" disabled><option value="">Select shop first</option></select></div><div class="field"><label for="bill-notes">Notes</label><input id="bill-notes" name="notes" maxlength="500"></div></div><div><div id="bill-preview"></div><div style="height:14px"></div>${panel("Post invoice", `<button class="btn" type="submit" style="width:100%">Post invoice</button>`)}</div></div></form>`;
   const form = document.getElementById("bill-form"); const shopSelect = document.getElementById("shopId");
   const refresh = () => {
     const gross = state.lines.reduce((sum, line) => sum + Math.max(0, Number(line.quantity || 0)) * Math.max(0, Number(line.unitRate || 0)), 0);
@@ -462,15 +516,32 @@ async function showScan(main) {
   if (state.user.role === "dsr") state.scanDsrId = state.user.id;
   const dsrOptions = (selected = "") => `<option value="">Select DSR…</option>${state.importDsrs.map(d => `<option value="${esc(d.id)}" ${d.id === selected ? "selected" : ""}>${esc(d.name)}</option>`).join("")}`;
   const rows = imports.map(item => `<tr><td><button class="btn secondary small" data-import="${esc(item.id)}">${esc(item.parsedData?.picklistNo || item.originalName)}</button></td><td>${esc(item.parsedData?.dsrName || "—")}</td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td><td class="num">${item.parsedData?.extractedLineCount ?? "—"}</td><td><div class="actions"><button class="btn secondary small" data-import="${esc(item.id)}">Open</button><button class="btn danger small" data-delete-import="${esc(item.id)}" data-import-name="${esc(item.parsedData?.picklistNo || item.originalName)}">Delete</button></div></td></tr>`);
-  main.innerHTML = `${pageHead("Scan & bill", "Select the DSR, upload or paste a pick list, then check and save the extracted information.")}
-    ${panel("1. Choose document type and DSR", `<div class="form-grid">${select("Document type", "scan-kind", '<option value="picklist">Delivery pick list</option><option value="bill">Ordinary bill</option>')}
-      <div id="scan-dsr-wrap">${select("DSR / delivery representative", "scan-dsr", dsrOptions(state.scanDsrId), true)}</div>
-      ${isManager() ? '<div class="span-2"><button type="button" class="btn secondary small" id="new-import-dsr">+ Add DSR</button><div id="dsr-editor"></div></div>' : ""}</div>`, "A pick list is assigned to one delivery representative.")}
-    <div id="scan-step2" style="margin-top:16px"><div class="grid two-col">
-    ${panel("2. Upload a document", `<form id="document-form"><div class="drop-zone"><strong>Choose a PDF, JPG or PNG</strong><p>Maximum 20 MB. Both pages of a PDF are read together.</p><input type="file" id="document" name="document" accept="application/pdf,image/jpeg,image/png" required></div><button class="btn" style="margin-top:12px">Upload and review</button></form>`)}
-    ${panel("Or paste copied PDF text", `<form id="paste-form"><div class="field"><label for="paste-text">Copied pick list or bill text</label><textarea id="paste-text" name="text" required placeholder="Paste all pages of the document here"></textarea></div><button class="btn secondary">Parse and review</button></form>`)}</div></div>
+  main.innerHTML = `${pageHead("Scan & bill", "", isManager() ? `<button type="button" class="btn secondary" id="new-import-dsr">+ Add DSR</button>` : "")}
+    <div class="scan-bar">
+      ${select("Type", "scan-kind", '<option value="picklist">Pick list</option><option value="bill">Bill</option>')}
+      <div id="scan-dsr-wrap">${select("DSR", "scan-dsr", dsrOptions(state.scanDsrId), true)}</div>
+    </div>
+    <div id="scan-step2" class="scan-upload-grid">
+      <section class="panel">
+        <div class="panel-head"><h2>Upload file</h2><span class="pill">PDF / JPG / PNG · 20 MB</span></div>
+        <form id="document-form">
+          <div class="compact-drop">
+            <input type="file" id="document" name="document" accept="application/pdf,image/jpeg,image/png" required>
+            <p>Multi-page PDFs are extracted together.</p>
+          </div>
+          <button class="btn" style="margin-top:12px">Extract file</button>
+        </form>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Paste text</h2></div>
+        <form id="paste-form">
+          <div class="field"><textarea id="paste-text" name="text" required placeholder="Paste copied PDF text here…"></textarea></div>
+          <button class="btn secondary" style="margin-top:12px">Extract text</button>
+        </form>
+      </section>
+    </div>
     <div id="import-editor" style="margin-top:16px"></div>
-    <div id="imports-table-wrap" style="margin-top:16px">${panel("Recent imports", `<div style="margin-bottom:12px"><input type="search" id="import-search" class="search-input" placeholder="Search imports, DSR, status…"></div>${table(["Document", "DSR", "Imported", "Status", "Rows", "Actions"], rows, "Imported documents will appear here.")}`)}</div>`;
+    <div id="imports-table-wrap" style="margin-top:16px">${panel("Recent imports", `<div class="table-toolbar"><input type="search" id="import-search" class="search-input" placeholder="Search document, DSR, status…"></div>${table(["Document", "DSR", "Date", "Status", "Rows", "Actions"], rows, "No imports yet.")}`)}</div>`;
   bindSearch("import-search", document.getElementById("imports-table-wrap"));
   const mode = document.getElementById("scan-kind");
   const dsr = document.getElementById("scan-dsr");
@@ -484,15 +555,14 @@ async function showScan(main) {
   mode.onchange = sync; dsr.onchange = sync; sync();
   const newDsr = document.getElementById("new-import-dsr");
   if (newDsr) newDsr.onclick = () => {
-    const target = document.getElementById("dsr-editor");
-    target.innerHTML = `<form id="quick-dsr" class="form-grid" style="margin-top:12px">${input("DSR full name","quick-dsr-name","text","","required minlength='2' maxlength='120'")}${input("Phone (optional)","quick-dsr-phone","tel","","maxlength='40'")}<div class="span-2"><button class="btn">Add and select DSR</button> <button type="button" class="btn secondary" id="cancel-quick-dsr">Cancel</button><p class="muted">This creates a tracking profile. It does not give the DSR a login.</p></div></form>`;
-    document.getElementById("cancel-quick-dsr").onclick = () => target.innerHTML = "";
-    document.getElementById("quick-dsr").onsubmit = async event => {
+    const body = openModal("Add DSR", `<form id="quick-dsr" class="form-grid">${input("Full name", "quick-dsr-name", "text", "", 'required minlength="2" maxlength="120"')}${input("Phone", "quick-dsr-phone", "tel", "", 'maxlength="40"')}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Add & select</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#quick-dsr").onsubmit = async event => {
       event.preventDefault(); const submit = event.currentTarget.querySelector("button"); submit.disabled = true;
       try {
         const result = await api("/api/import-dsrs", { method: "POST", body: { name: document.getElementById("quick-dsr-name").value, phone: document.getElementById("quick-dsr-phone").value } });
         if (!state.importDsrs.some(x => x.id === result.dsr.id)) state.importDsrs.push(result.dsr);
-        dsr.innerHTML = dsrOptions(result.dsr.id); mode.value = "picklist"; sync(); target.innerHTML = ""; toast("DSR selected");
+        dsr.innerHTML = dsrOptions(result.dsr.id); mode.value = "picklist"; sync(); closeModal(); toast("DSR added");
       } catch (e) { toast(e.message, true); submit.disabled = false; }
     };
   };
@@ -929,12 +999,28 @@ async function showImport(id, supplied) {
 
 async function showOrders(main) {
   const [{ orders }, { shops }, { products }] = await Promise.all([api("/api/orders"), api("/api/shops"), api("/api/products")]);
-  const rows = orders.map((order) => `<tr><td><strong>${esc(order.shop.name)}</strong></td><td>${dateText(order.createdAt)}</td><td>${order.items.length} lines</td><td class="num">${money(order.bookedValue)}</td><td>${statusBadge(order.status)}</td><td>${order.invoice ? esc(order.invoice.invoiceNo) : "—"}</td><td><div class="actions">${!order.pickList && ["pending", "picked"].includes(order.status) && ["owner", "admin", "cashier", "dsr"].includes(state.user.role) ? `<button class="btn secondary small" data-create-pick="${esc(order.id)}">Create pick list</button>` : ""}${order.pickList?.status === "pending" ? `<button class="btn secondary small" data-complete-pick="${esc(order.pickList.id)}">Complete pick list</button>` : ""}${order.status === "picked" && !order.invoice ? `<button class="btn small" data-convert-order="${esc(order.id)}">Create invoice</button>` : ""}${isManager() && order.status !== "invoiced" && order.status !== "cancelled" ? `<button class="btn secondary small" data-cancel-order="${esc(order.id)}">Cancel</button>` : ""}${isManager() && order.status !== "invoiced" ? `<button class="btn danger small" data-delete-order="${esc(order.id)}">Delete</button>` : ""}</div></td></tr>`);
+  const rows = orders.map((order) => `<tr><td><strong>${esc(order.shop.name)}</strong></td><td>${dateText(order.createdAt)}</td><td class="num">${order.items.length}</td><td class="num">${money(order.bookedValue)}</td><td>${statusBadge(order.status)}</td><td>${order.invoice ? esc(order.invoice.invoiceNo) : "—"}</td><td><div class="actions">${!order.pickList && ["pending", "picked"].includes(order.status) && ["owner", "admin", "cashier", "dsr"].includes(state.user.role) ? `<button class="btn secondary small" data-create-pick="${esc(order.id)}">Pick list</button>` : ""}${order.pickList?.status === "pending" ? `<button class="btn secondary small" data-complete-pick="${esc(order.pickList.id)}">Complete</button>` : ""}${order.status === "picked" && !order.invoice ? `<button class="btn small" data-convert-order="${esc(order.id)}">Invoice</button>` : ""}${order.status === "pending" ? `<button class="btn secondary small" data-edit-order="${esc(order.id)}">Edit</button>` : ""}${isManager() && order.status !== "invoiced" && order.status !== "cancelled" ? `<button class="btn secondary small" data-cancel-order="${esc(order.id)}">Cancel</button>` : ""}${isManager() && order.status !== "invoiced" ? `<button class="btn danger small" data-delete-order="${esc(order.id)}">Delete</button>` : ""}</div></td></tr>`);
   const shopOptions = `<option value="">Choose shop…</option>${shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
-  const productOptions = products.map((p) => `<option value="${esc(p.id)}" data-rate="${esc(p.rates[0]?.pieceRate || 0)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("");
-  main.innerHTML = `${pageHead("Orders", "Booked order value is tracked separately from posted invoice sales.", `<input type="search" id="order-search" class="search-input" placeholder="Search shop, status, invoice…">`)}<div id="orders-table-wrap">${panel("Recent orders", table(["Shop", "Booked", "Lines", "Value", "Status", "Invoice", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Book an order", `<form id="order-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}<div class="field"><label>Product</label><select name="productId" required><option value="">Choose product…</option>${productOptions}</select></div>${input("Quantity", "quantity", "number", "1", "min=\"1\" required")}${input("Notes", "notes")}<div class="span-2"><button class="btn">Save order</button></div></form>`)}`;
+  const productOptions = (selected = "") => `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}" ${p.id === selected ? "selected" : ""}>${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`;
+  const toolbar = `<div class="toolbar"><input type="search" id="order-search" class="search-input" placeholder="Search shop, status…"><button class="btn" id="new-order-btn">+ New order</button></div>`;
+  main.innerHTML = `${pageHead("Orders", `${orders.length} total`, toolbar)}<div id="orders-table-wrap">${panel("Orders", table(["Shop", "Date", "Lines", "Value", "Status", "Invoice", "Actions"], rows))}</div>`;
   bindSearch("order-search", document.getElementById("orders-table-wrap"));
-  document.getElementById("order-form").onsubmit = async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); try { await api("/api/orders", { method: "POST", body: { shopId: form.get("shopId"), notes: form.get("notes"), items: [{ productId: form.get("productId"), quantity: Number(form.get("quantity")) }] } }); toast("Order booked"); renderPage(); } catch (e) { toast(e.message, true); } };
+  document.getElementById("new-order-btn").onclick = () => {
+    const body = openModal("New order", `<form id="order-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Product", "productId", productOptions(), true)}${input("Quantity", "quantity", "number", "1", 'min="1" required')}${input("Notes", "notes")}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Save order</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#order-form").onsubmit = async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); try { await api("/api/orders", { method: "POST", body: { shopId: form.get("shopId"), notes: form.get("notes"), items: [{ productId: form.get("productId"), quantity: Number(form.get("quantity")) }] } }); closeModal(); toast("Order saved"); renderPage(); } catch (e) { toast(e.message, true); } };
+  };
+  main.querySelectorAll("[data-edit-order]").forEach((button) => button.addEventListener("click", () => {
+    const order = orders.find((o) => o.id === button.dataset.editOrder); if (!order) return;
+    const first = order.items[0] || {};
+    const body = openModal(`Edit order · ${order.shop.name}`, `<form id="edit-order-form" class="form-grid">${select("Product", "productId", productOptions(first.productId), true)}${input("Quantity", "quantity", "number", first.quantity || 1, 'min="1" required')}<div class="span-2">${input("Notes", "notes", "text", order.notes || "")}</div><div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#edit-order-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      try { await api(`/api/orders/${order.id}`, { method: "PATCH", body: { productId: form.get("productId"), quantity: Number(form.get("quantity")), notes: form.get("notes") } }); closeModal(); toast("Order updated"); renderPage(); } catch (e) { toast(e.message, true); }
+    };
+  }));
   main.querySelectorAll("[data-create-pick]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/orders/${button.dataset.createPick}/pick-list`, { method: "POST", body: {} }); toast("Pick list created"); renderPage(); } catch (e) { toast(e.message, true); } }));
   main.querySelectorAll("[data-complete-pick]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/pick-lists/${button.dataset.completePick}/status`, { method: "PATCH", body: { status: "completed" } }); toast("Pick list completed"); renderPage(); } catch (e) { toast(e.message, true); } }));
   main.querySelectorAll("[data-cancel-order]").forEach((button) => button.addEventListener("click", async () => {
@@ -942,26 +1028,42 @@ async function showOrders(main) {
     try { await api(`/api/orders/${button.dataset.cancelOrder}/status`, { method: "PATCH", body: { status: "cancelled" } }); toast("Order cancelled"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-delete-order]").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm("Permanently delete this order?")) return;
-    try { const res = await api(`/api/orders/${button.dataset.deleteOrder}`, { method: "DELETE" }); toast(res.message || "Order deleted"); renderPage(); } catch (e) { toast(e.message, true); }
+    if (!confirm("Delete this order?")) return;
+    try { const res = await api(`/api/orders/${button.dataset.deleteOrder}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-convert-order]").forEach((button) => button.addEventListener("click", () => { const order = orders.find((item) => item.id === button.dataset.convertOrder); state.pendingOrderId = order.id; state.preloadShopId = order.shopId; state.lines = order.items.map((item) => ({ productId: item.productId, quantity: item.quantity, cartons: Math.floor(item.quantity / item.product.piecesPerCarton), pieces: item.quantity % item.product.piecesPerCarton, unitRate: String(item.rate), discountAmount: "0" })); navigate("bill"); }));
 }
 
 async function showReturns(main) {
   const [{ returns }, { shops }, { products }, { invoices }] = await Promise.all([api("/api/returns"), api("/api/shops"), api("/api/products"), api("/api/invoices")]);
-  const rows = returns.map((record) => `<tr><td><strong>${esc(record.shop.name)}</strong><div class="muted">${dateText(record.createdAt)}</div></td><td>${esc(record.reason)}</td><td>${record.items.map((item) => `${esc(item.product.brand.name)} · ${esc(item.product.name)} × ${item.quantity}`).join("<br>")}</td><td class="num">${money(record.totalAmount)}</td><td>${statusBadge(record.status)}</td><td><div class="actions">${isManager() && record.status === "pending" ? `<button class="btn small" data-return-review="${esc(record.id)}">Approve</button><button class="btn danger small" data-return-reject="${esc(record.id)}">Reject</button>` : ""}${isManager() ? `<button class="btn danger small" data-delete-return="${esc(record.id)}">Delete</button>` : ""}</div></td></tr>`);
+  const rows = returns.map((record) => `<tr><td><strong>${esc(record.shop.name)}</strong><div class="muted">${dateText(record.createdAt)}</div></td><td>${esc(record.reason)}</td><td>${record.items.map((item) => `${esc(item.product.brand.name)} · ${esc(item.product.name)} × ${item.quantity}`).join("<br>")}</td><td class="num">${money(record.totalAmount)}</td><td>${statusBadge(record.status)}</td><td><div class="actions">${isManager() && record.status === "pending" ? `<button class="btn small" data-return-review="${esc(record.id)}">Approve</button><button class="btn secondary small" data-edit-return="${esc(record.id)}">Edit</button><button class="btn danger small" data-return-reject="${esc(record.id)}">Reject</button>` : ""}${isManager() ? `<button class="btn danger small" data-delete-return="${esc(record.id)}">Delete</button>` : ""}</div></td></tr>`);
   const shopOptions = `<option value="">Choose shop…</option>${shops.map((shop) => `<option value="${esc(shop.id)}">${esc(shop.name)}</option>`).join("")}`;
   const productOptions = `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}">${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`;
-  const invoiceOptions = `<option value="">No invoice selected</option>${invoices.map((invoice) => `<option value="${esc(invoice.id)}">${esc(invoice.invoiceNo)} · ${esc(invoice.shop.name)} · ${money(invoice.netAmount)}</option>`).join("")}`;
-  main.innerHTML = `${pageHead("Sales returns", "Submit a return for review. Only approved returns post a credit to the shop ledger.", `<input type="search" id="return-search" class="search-input" placeholder="Search shop, reason, status…">`)}<div id="returns-table-wrap">${panel("Recent returns", table(["Shop / date", "Reason", "Items", "Amount", "Status", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Submit a return", `<form id="return-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Related invoice (optional)", "invoiceId", invoiceOptions)}${select("Product", "productId", productOptions, true)}${input("Quantity", "quantity", "number", "1", "min=\"1\" required")}${input("Return amount (Rs)", "amount", "number", "", "min=\"0.01\" step=\"0.01\" required")}${input("Reason", "reason", "text", "", "required maxlength=\"500\"")}<div class="span-2"><button class="btn">Submit for approval</button></div></form>`)}`;
+  const invoiceOptions = `<option value="">None</option>${invoices.map((invoice) => `<option value="${esc(invoice.id)}">${esc(invoice.invoiceNo)} · ${esc(invoice.shop.name)} · ${money(invoice.netAmount)}</option>`).join("")}`;
+  const toolbar = `<div class="toolbar"><input type="search" id="return-search" class="search-input" placeholder="Search shop, reason…"><button class="btn" id="new-return-btn">+ New return</button></div>`;
+  main.innerHTML = `${pageHead("Returns", `${returns.length} total`, toolbar)}<div id="returns-table-wrap">${panel("Returns", table(["Shop / Date", "Reason", "Items", "Amount", "Status", "Actions"], rows))}</div>`;
   bindSearch("return-search", document.getElementById("returns-table-wrap"));
-  document.getElementById("return-form").onsubmit = async (event) => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); try { await api("/api/returns", { method: "POST", body: { shopId: data.shopId, invoiceId: data.invoiceId || undefined, reason: data.reason, items: [{ productId: data.productId, quantity: Number(data.quantity), amount: data.amount }] } }); toast("Return submitted for review"); renderPage(); } catch (e) { toast(e.message, true); } };
-  main.querySelectorAll("[data-return-review]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/returns/${button.dataset.returnReview}/review`, { method: "PATCH", body: { status: "approved" } }); toast("Return approved and credited to the ledger"); renderPage(); } catch (e) { toast(e.message, true); } }));
-  main.querySelectorAll("[data-return-reject]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/returns/${button.dataset.returnReject}/review`, { method: "PATCH", body: { status: "rejected" } }); toast("Return rejected; shop balance unchanged"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  document.getElementById("new-return-btn").onclick = () => {
+    const body = openModal("Submit return", `<form id="return-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Invoice (optional)", "invoiceId", invoiceOptions)}${select("Product", "productId", productOptions, true)}${input("Quantity", "quantity", "number", "1", 'min="1" required')}${input("Amount (Rs)", "amount", "number", "", 'min="0.01" step="0.01" required')}${input("Reason", "reason", "text", "", 'required maxlength="500"')}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Submit</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#return-form").onsubmit = async (event) => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); try { await api("/api/returns", { method: "POST", body: { shopId: data.shopId, invoiceId: data.invoiceId || undefined, reason: data.reason, items: [{ productId: data.productId, quantity: Number(data.quantity), amount: data.amount }] } }); closeModal(); toast("Return submitted"); renderPage(); } catch (e) { toast(e.message, true); } };
+  };
+  main.querySelectorAll("[data-edit-return]").forEach((button) => button.addEventListener("click", () => {
+    const rec = returns.find((r) => r.id === button.dataset.editReturn); if (!rec) return;
+    const first = rec.items[0] || {};
+    const body = openModal(`Edit return · ${rec.shop.name}`, `<form id="edit-return-form" class="form-grid">${input("Quantity", "quantity", "number", first.quantity || 1, 'min="1" required')}${input("Amount (Rs)", "amount", "number", rec.totalAmount, 'min="0.01" step="0.01" required')}<div class="span-2">${input("Reason", "reason", "text", rec.reason, 'required maxlength="500"')}</div><div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#edit-return-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(event.currentTarget));
+      try { await api(`/api/returns/${rec.id}`, { method: "PATCH", body: { quantity: Number(data.quantity), amount: data.amount, reason: data.reason } }); closeModal(); toast("Return updated"); renderPage(); } catch (e) { toast(e.message, true); }
+    };
+  }));
+  main.querySelectorAll("[data-return-review]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/returns/${button.dataset.returnReview}/review`, { method: "PATCH", body: { status: "approved" } }); toast("Return approved"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-return-reject]").forEach((button) => button.addEventListener("click", async () => { try { await api(`/api/returns/${button.dataset.returnReject}/review`, { method: "PATCH", body: { status: "rejected" } }); toast("Return rejected"); renderPage(); } catch (e) { toast(e.message, true); } }));
   main.querySelectorAll("[data-delete-return]").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm("Delete this return record?\n\nIf it was approved, the shop ledger credit will be reversed.")) return;
-    try { const res = await api(`/api/returns/${button.dataset.deleteReturn}`, { method: "DELETE" }); toast(res.message || "Return deleted"); renderPage(); } catch (e) { toast(e.message, true); }
+    if (!confirm("Delete this return?\nApproved returns will be reversed from the ledger.")) return;
+    try { const res = await api(`/api/returns/${button.dataset.deleteReturn}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
 }
 
@@ -975,10 +1077,10 @@ async function showProfile(main) {
   const invoiceRows = profile.invoices.map((invoice) => `<tr><td>${esc(invoice.invoiceNo)}</td><td>${dateText(invoice.postedAt)}</td><td>${esc(invoice.shop.name)}</td><td class="num">${money(invoice.netAmount)}</td></tr>`);
   const orderRows = profile.orders.map((order) => `<tr><td>${dateText(order.createdAt)}</td><td>${esc(order.shop.name)}</td><td>${statusBadge(order.status)}</td><td class="num">${money(order.bookedValue)}</td></tr>`);
   const shopRows = assigned.map((shop) => `<tr><td>${esc(shop.name)}</td><td>${esc(shop.phone || "—")}</td><td class="num">${money(shop.creditLimit)}</td><td class="num">${money(shop.currentOutstanding)}</td></tr>`);
-  const pickRows = profile.pickLists.map((pick) => `<tr><td>${dateText(pick.createdAt)}</td><td>${esc(pick.shop.name)}</td><td>${pick.items.length} items</td><td>${statusBadge(pick.status)}</td></tr>`);
+  const pickRows = profile.pickLists.map((pick) => `<tr><td>${dateText(pick.createdAt)}</td><td>${esc(pick.shop.name)}</td><td class="num">${pick.items.length}</td><td>${statusBadge(pick.status)}</td></tr>`);
   const historyRows = [...profile.dailyHistory.map((row) => [`Daily · ${row.date}`, row.sales]), ...profile.monthlyHistory.map((row) => [`Monthly · ${row.month}`, row.sales])].map(([label, sales]) => `<tr><td>${esc(label)}</td><td class="num">${money(sales)}</td></tr>`);
   const backTarget = isManager() ? "staff" : "dashboard";
-  main.innerHTML = `${pageHead("Staff profile", "Assigned shops, orders, collections, documents and sales history.", `<a class="btn secondary small" href="${routeHref(backTarget)}" data-back="${backTarget}">${isManager() ? "Back to staff" : "Back to overview"}</a>`)}<div class="panel"><div class="profile-header"><div class="avatar">${esc(profile.user.name.slice(0,1).toUpperCase())}</div><div><h2>${esc(profile.user.name)}</h2><p class="subtle">${esc(profile.user.role.replaceAll("_", " "))} · ${esc(profile.user.employeeCode || "No employee code")} · ${esc(profile.user.phone || "No phone")}</p></div></div></div><div style="height:16px"></div><div class="grid kpi-grid">${[["Assigned shops", assigned.length], ["Pending pick lists", pendingPickLists.length], ["Completed orders", profile.completedOrders], ["Outstanding", money(outstanding)], ["Sales", money(profile.invoiceSales)], ["Cleared collections", money(cleared)], ["Pending documents", profile.imports.filter((item) => item.status === "review").length], ["Pending orders", profile.pendingOrders]].map(([label,value]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value">${esc(value)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Assigned shops", table(["Shop", "Phone", "Credit limit", "Outstanding"], shopRows))}${panel("Daily and monthly sales", table(["Period", "Net sales"], historyRows))}${panel("Orders", table(["Date", "Shop", "Status", "Booked value"], orderRows))}${panel("Pending pick lists", table(["Date", "Shop", "Lines", "Status"], pickRows))}${panel("Posted invoices", table(["Invoice", "Date", "Shop", "Net"], invoiceRows))}${panel("Imported documents", table(["Document", "Date", "Status"], profile.imports.map((item) => `<tr><td>${esc(item.originalName)}</td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td></tr>`)))}</div>`;
+  main.innerHTML = `${pageHead(profile.user.name, `${profile.user.role.replaceAll("_", " ")}${profile.user.employeeCode ? ` · ${profile.user.employeeCode}` : ""}${profile.user.phone ? ` · ${profile.user.phone}` : ""}`, `<a class="btn secondary small" href="${routeHref(backTarget)}" data-back="${backTarget}">← Back</a>`)}<div class="grid kpi-grid">${[["Shops", assigned.length], ["Pick lists", pendingPickLists.length], ["Completed orders", profile.completedOrders], ["Outstanding", money(outstanding)], ["Sales", money(profile.invoiceSales)], ["Collected", money(cleared)], ["Imports pending", profile.imports.filter((item) => item.status === "review").length], ["Pending orders", profile.pendingOrders]].map(([label, value]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value">${esc(value)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Shops", table(["Shop", "Phone", "Credit", "Balance"], shopRows))}${panel("Sales history", table(["Period", "Net sales"], historyRows))}${panel("Orders", table(["Date", "Shop", "Status", "Value"], orderRows))}${panel("Pick lists", table(["Date", "Shop", "Lines", "Status"], pickRows))}${panel("Invoices", table(["Invoice", "Date", "Shop", "Net"], invoiceRows))}${panel("Imports", table(["Document", "Date", "Status"], profile.imports.map((item) => `<tr><td>${esc(item.originalName)}</td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td></tr>`)))}</div>`;
   main.querySelector("[data-back]").onclick = (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1) return;
     event.preventDefault();
@@ -988,79 +1090,105 @@ async function showProfile(main) {
 
 async function showCollections(main) {
   const { payments } = await api("/api/payments"); const { shops } = await api("/api/shops");
-  const rows = payments.map((payment) => `<tr><td><strong>${esc(payment.shop.name)}</strong><div class="muted">${dateText(payment.paymentDate)}</div></td><td>${esc(payment.method.replaceAll("_", " "))}</td><td class="num">${money(payment.amount)}</td><td>${statusBadge(payment.status)}</td><td>${esc(payment.reference || "—")}${payment.proof ? ` · <a href="/api/payments/${esc(payment.id)}/proof" target="_blank" rel="noopener">proof</a>` : ""}</td><td><div class="actions">${isManager() && ["pending", "under_review"].includes(payment.status) ? `<button class="btn small" data-review="${esc(payment.id)}">Clear</button><button class="btn danger small" data-reject="${esc(payment.id)}">Reject</button>` : ""}${isManager() ? `<button class="btn danger small" data-delete-payment="${esc(payment.id)}">Delete</button>` : ""}</div></td></tr>`);
+  const rows = payments.map((payment) => `<tr><td><strong>${esc(payment.shop.name)}</strong><div class="muted">${dateText(payment.paymentDate)}</div></td><td>${esc(payment.method.replaceAll("_", " "))}</td><td class="num">${money(payment.amount)}</td><td>${statusBadge(payment.status)}</td><td>${esc(payment.reference || "—")}${payment.proof ? ` · <a href="/api/payments/${esc(payment.id)}/proof" target="_blank" rel="noopener">Proof</a>` : ""}</td><td><div class="actions">${isManager() && ["pending", "under_review"].includes(payment.status) ? `<button class="btn small" data-review="${esc(payment.id)}" data-status="cleared">Clear</button><button class="btn secondary small" data-edit-payment="${esc(payment.id)}">Edit</button><button class="btn danger small" data-review="${esc(payment.id)}" data-status="rejected">Reject</button>` : ""}${isManager() ? `<button class="btn danger small" data-delete-payment="${esc(payment.id)}">Delete</button>` : ""}</div></td></tr>`);
   const shopOptions = `<option value="">Choose shop…</option>${shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
+  const methodOptions = (sel = "cash") => [["cash", "Cash"], ["bank_transfer", "Bank transfer"], ["mobile_wallet", "Mobile wallet"], ["cheque", "Cheque"], ["other", "Other"]].map(([v, l]) => `<option value="${v}" ${v === sel ? "selected" : ""}>${l}</option>`).join("");
   const denominations = [5000, 1000, 500, 100, 50, 20, 10].map((denom) => `<div class="note-input"><label>Rs ${denom}</label><input type="number" min="0" step="1" name="denom-${denom}" value="0"></div>`).join("");
-  const form = `<form id="payment-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Collection method", "method", `<option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="mobile_wallet">Mobile wallet</option><option value="cheque">Cheque</option><option value="other">Other</option>`, true)}<div id="cash-fields" class="span-2"><div class="note-inputs">${denominations}</div><p id="cash-total" class="subtle">Cash total: Rs 0.00</p></div><div id="online-fields" class="hidden span-2">${input("Amount (Rs)", "amount", "number", "", "min=\"0.01\" step=\"0.01\"")}${input("Transaction reference", "reference")}${input("Expected clearance date", "expectedClearanceAt", "date")}${input("Payment proof", "proof", "file", "", "accept=\"image/jpeg,image/png,application/pdf\"")}</div>${input("Payment date", "paymentDate", "date", dateInput())}<div class="span-2"><button class="btn">Submit collection for verification</button></div></form>`;
-  main.innerHTML = `${pageHead("Collection management", "Only cleared collections reduce shop balances. Every submission is recorded for review.", `<input type="search" id="payment-search" class="search-input" placeholder="Search shop, method, reference…">`)}<div id="payments-table-wrap">${panel("Recent collections", table(["Shop / date", "Method", "Amount", "Status", "Reference / proof", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Record cash or online payment", form, "Cash entries remain pending until verified by an owner or administrator.")}`;
+  const toolbar = `<div class="toolbar"><input type="search" id="payment-search" class="search-input" placeholder="Search shop, method, reference…"><button class="btn" id="new-payment-btn">+ Record payment</button></div>`;
+  main.innerHTML = `${pageHead("Collections", `${payments.length} total`, toolbar)}<div id="payments-table-wrap">${panel("Payments", table(["Shop / Date", "Method", "Amount", "Status", "Reference", "Actions"], rows))}</div>`;
   bindSearch("payment-search", document.getElementById("payments-table-wrap"));
-  const paymentForm = document.getElementById("payment-form"); const method = paymentForm.elements.method;
-  const updateMethod = () => { const cash = method.value === "cash"; document.getElementById("cash-fields").classList.toggle("hidden", !cash); document.getElementById("online-fields").classList.toggle("hidden", cash); };
-  method.onchange = updateMethod; updateMethod();
-  paymentForm.querySelectorAll("[name^='denom-']").forEach((el) => el.addEventListener("input", () => { const total = [...paymentForm.querySelectorAll("[name^='denom-']")].reduce((sum, node) => sum + Number(node.name.split("-")[1]) * Number(node.value || 0), 0); document.getElementById("cash-total").textContent = `Cash total: ${money(total)}`; }));
-  paymentForm.onsubmit = async (event) => {
-    event.preventDefault(); try {
-      const data = new FormData(paymentForm); const methodValue = data.get("method"); const body = new FormData();
-      body.append("shopId", data.get("shopId")); body.append("method", methodValue); body.append("paymentDate", data.get("paymentDate")); body.append("idempotencyKey", crypto.randomUUID()); if (data.get("expectedClearanceAt")) body.append("expectedClearanceAt", data.get("expectedClearanceAt"));
-      if (methodValue === "cash") { const denominations = {}; [5000,1000,500,100,50,20,10].forEach((d) => denominations[d] = Number(data.get(`denom-${d}`) || 0)); body.append("denominations", JSON.stringify(denominations)); }
-      else { body.append("amount", data.get("amount")); body.append("reference", data.get("reference")); if (data.get("proof")?.size) body.append("proof", data.get("proof")); }
-      await api("/api/payments", { method: "POST", body }); toast("Collection submitted for verification"); renderPage();
-    } catch (e) { toast(e.message, true); }
+  document.getElementById("new-payment-btn").onclick = () => {
+    const body = openModal("Record payment", `<form id="payment-form" class="form-grid">${select("Shop", "shopId", shopOptions, true)}${select("Method", "method", methodOptions(), true)}<div id="cash-fields" class="span-2"><div class="note-inputs">${denominations}</div><p id="cash-total" class="subtle">Total: Rs 0.00</p></div><div id="online-fields" class="hidden span-2 form-grid">${input("Amount (Rs)", "amount", "number", "", 'min="0.01" step="0.01"')}${input("Reference", "reference")}${input("Expected clearance", "expectedClearanceAt", "date")}${input("Proof file", "proof", "file", "", 'accept="image/jpeg,image/png,application/pdf"')}</div>${input("Payment date", "paymentDate", "date", dateInput())}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Submit</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    const paymentForm = body.querySelector("#payment-form"); const method = paymentForm.elements.method;
+    const updateMethod = () => { const cash = method.value === "cash"; body.querySelector("#cash-fields").classList.toggle("hidden", !cash); body.querySelector("#online-fields").classList.toggle("hidden", cash); };
+    method.onchange = updateMethod; updateMethod();
+    paymentForm.querySelectorAll("[name^='denom-']").forEach((el) => el.addEventListener("input", () => { const total = [...paymentForm.querySelectorAll("[name^='denom-']")].reduce((sum, node) => sum + Number(node.name.split("-")[1]) * Number(node.value || 0), 0); body.querySelector("#cash-total").textContent = `Total: ${money(total)}`; }));
+    paymentForm.onsubmit = async (event) => {
+      event.preventDefault(); try {
+        const data = new FormData(paymentForm); const methodValue = data.get("method"); const payload = new FormData();
+        payload.append("shopId", data.get("shopId")); payload.append("method", methodValue); payload.append("paymentDate", data.get("paymentDate")); payload.append("idempotencyKey", crypto.randomUUID()); if (data.get("expectedClearanceAt")) payload.append("expectedClearanceAt", data.get("expectedClearanceAt"));
+        if (methodValue === "cash") { const dens = {}; [5000, 1000, 500, 100, 50, 20, 10].forEach((d) => dens[d] = Number(data.get(`denom-${d}`) || 0)); payload.append("denominations", JSON.stringify(dens)); }
+        else { payload.append("amount", data.get("amount")); payload.append("reference", data.get("reference")); if (data.get("proof")?.size) payload.append("proof", data.get("proof")); }
+        await api("/api/payments", { method: "POST", body: payload }); closeModal(); toast("Payment submitted"); renderPage();
+      } catch (e) { toast(e.message, true); }
+    };
   };
-  main.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", async () => { const notes = prompt("Verification note (optional):") || ""; try { await api(`/api/payments/${button.dataset.review}/review`, { method: "PATCH", body: { status: "cleared", notes } }); toast("Payment cleared and posted to ledger"); renderPage(); } catch (e) { toast(e.message, true); } }));
-  main.querySelectorAll("[data-reject]").forEach((button) => button.addEventListener("click", async () => { const notes = prompt("Reason for rejection:") || ""; try { await api(`/api/payments/${button.dataset.reject}/review`, { method: "PATCH", body: { status: "rejected", notes } }); toast("Payment rejected; balance unchanged"); renderPage(); } catch (e) { toast(e.message, true); } }));
+  main.querySelectorAll("[data-review]").forEach((button) => button.addEventListener("click", () => {
+    const nextStatus = button.dataset.status;
+    const label = nextStatus === "cleared" ? "Clear payment" : "Reject payment";
+    const body = openModal(label, `<form id="review-pay-form">${input("Note (optional)", "notes", "text", "", 'maxlength="500"')}<div class="actions" style="margin-top:12px"><button class="btn${nextStatus === "rejected" ? " danger" : ""}">${label}</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#review-pay-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const notes = new FormData(event.currentTarget).get("notes") || "";
+      try { await api(`/api/payments/${button.dataset.review}/review`, { method: "PATCH", body: { status: nextStatus, notes } }); closeModal(); toast(nextStatus === "cleared" ? "Payment cleared" : "Payment rejected"); renderPage(); } catch (e) { toast(e.message, true); }
+    };
+  }));
+  main.querySelectorAll("[data-edit-payment]").forEach((button) => button.addEventListener("click", () => {
+    const p = payments.find((x) => x.id === button.dataset.editPayment); if (!p) return;
+    const pDate = p.paymentDate ? dateInput(new Date(p.paymentDate)) : dateInput();
+    const expDate = p.expectedClearanceAt ? dateInput(new Date(p.expectedClearanceAt)) : "";
+    const body = openModal(`Edit payment · ${p.shop.name}`, `<form id="edit-pay-form" class="form-grid">${select("Method", "method", methodOptions(p.method), true)}${input("Amount (Rs)", "amount", "number", p.amount, 'min="0.01" step="0.01" required')}${input("Reference", "reference", "text", p.reference || "")}${input("Payment date", "paymentDate", "date", pDate, "required")}${input("Expected clearance", "expectedClearanceAt", "date", expDate)}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#edit-pay-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const payload = Object.fromEntries(new FormData(event.currentTarget));
+      if (!payload.expectedClearanceAt) payload.expectedClearanceAt = null;
+      try { await api(`/api/payments/${p.id}`, { method: "PATCH", body: payload }); closeModal(); toast("Payment updated"); renderPage(); } catch (e) { toast(e.message, true); }
+    };
+  }));
   main.querySelectorAll("[data-delete-payment]").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm("Delete this payment record?\n\nIf it was cleared, the shop ledger credit will be reversed.")) return;
-    try { const res = await api(`/api/payments/${button.dataset.deletePayment}`, { method: "DELETE" }); toast(res.message || "Payment deleted"); renderPage(); } catch (e) { toast(e.message, true); }
+    if (!confirm("Delete this payment?\nCleared payments will be reversed from the ledger.")) return;
+    try { const res = await api(`/api/payments/${button.dataset.deletePayment}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
 }
 
 async function showHistory(main) {
   const [{ invoices }, dsrsRes] = await Promise.all([api("/api/invoices"), isManager() ? api("/api/import-dsrs") : Promise.resolve({ dsrs: [] })]);
   const dsrs = dsrsRes.dsrs || [];
-  const rows = invoices.map((invoice) => `<tr><td><strong>${esc(invoice.invoiceNo)}</strong></td><td>${dateText(invoice.postedAt)}</td><td>${esc(invoice.shop.name)}</td><td>${esc(invoice.dsr?.name || "—")}</td><td class="num">${invoice.items.length}</td><td class="num">${money(invoice.grossAmount)}</td><td class="num">${Number(invoice.taxPercent || 0).toFixed(2)}% · ${money(invoice.taxAmount)}</td><td class="num">${money(invoice.discountAmount)}</td><td class="num"><strong>${money(invoice.netAmount)}</strong></td><td><div class="actions"><a class="btn secondary small" href="/api/invoices/${encodeURIComponent(invoice.id)}/pdf" target="_blank" rel="noopener">PDF</a>${isManager() ? `<button class="btn secondary small" data-edit-inv="${esc(invoice.id)}">Edit</button><button class="btn danger small" data-delete-inv="${esc(invoice.id)}" data-inv-no="${esc(invoice.invoiceNo)}">Delete</button>` : ""}</div></td></tr>`);
-  main.innerHTML = `${pageHead("Bill history", "Posted invoices preserve the rate, tax and discount values used at the time.", `<input type="search" id="history-search" class="search-input" placeholder="Search invoice, shop, DSR…">`)}<div id="invoice-edit-wrap"></div><div id="history-table-wrap">${panel("Invoices", table(["Invoice", "Date", "Shop", "DSR", "Lines", "Gross Amount", "Tax % / amount", "Discounts", "Final", "Actions"], rows, "No invoices have been posted yet."))}</div>`;
+  const rows = invoices.map((invoice) => `<tr><td class="mono"><strong>${esc(invoice.invoiceNo)}</strong></td><td>${dateText(invoice.postedAt)}</td><td>${esc(invoice.shop.name)}</td><td>${esc(invoice.dsr?.name || "—")}</td><td class="num">${invoice.items.length}</td><td class="num">${money(invoice.grossAmount)}</td><td class="num">${Number(invoice.taxPercent || 0).toFixed(2)}% · ${money(invoice.taxAmount)}</td><td class="num">${money(invoice.discountAmount)}</td><td class="num"><strong>${money(invoice.netAmount)}</strong></td><td><div class="actions"><a class="btn secondary small" href="/api/invoices/${encodeURIComponent(invoice.id)}/pdf" target="_blank" rel="noopener">PDF</a>${isManager() ? `<button class="btn secondary small" data-edit-inv="${esc(invoice.id)}">Edit</button><button class="btn danger small" data-delete-inv="${esc(invoice.id)}" data-inv-no="${esc(invoice.invoiceNo)}">Delete</button>` : ""}</div></td></tr>`);
+  const toolbar = `<div class="toolbar"><input type="search" id="history-search" class="search-input" placeholder="Search invoice, shop, DSR…"></div>`;
+  main.innerHTML = `${pageHead("Bill history", `${invoices.length} invoices`, toolbar)}<div id="history-table-wrap">${panel("Invoices", table(["Invoice", "Date", "Shop", "DSR", "Lines", "Gross", "Tax", "Discount", "Net", "Actions"], rows, "No invoices yet."))}</div>`;
   bindSearch("history-search", document.getElementById("history-table-wrap"));
   main.querySelectorAll("[data-edit-inv]").forEach((button) => button.addEventListener("click", () => {
     const inv = invoices.find((i) => i.id === button.dataset.editInv); if (!inv) return;
-    const wrap = document.getElementById("invoice-edit-wrap");
     const dsrOpts = `<option value="">Unassigned</option>${dsrs.map((d) => `<option value="${esc(d.id)}" ${inv.dsrId === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("")}`;
     const postedDate = inv.postedAt ? dateInput(new Date(inv.postedAt)) : dateInput();
-    wrap.innerHTML = `<div style="margin-bottom:16px">${panel(`Edit ${esc(inv.invoiceNo)} · ${esc(inv.shop.name)}`, `<form id="edit-inv-form" class="form-grid">${input("Posted date", "postedAt", "date", postedDate, "required")}<div class="field"><label for="inv-dsr">Assigned DSR</label><select id="inv-dsr" name="dsrId">${dsrOpts}</select></div><div class="field span-2"><label for="inv-notes">Notes</label><input id="inv-notes" name="notes" maxlength="500" value="${esc(inv.notes || "")}"></div><div class="span-2 actions"><button class="btn">Save invoice</button><button type="button" class="btn secondary" id="cancel-edit-inv">Cancel</button></div></form>`, "Line amounts stay locked to preserve accounting integrity. To change totals, delete and repost or submit a return.")}</div>`;
-    wrap.scrollIntoView({ behavior: "smooth", block: "start" });
-    document.getElementById("cancel-edit-inv").onclick = () => wrap.innerHTML = "";
-    document.getElementById("edit-inv-form").onsubmit = async (event) => {
+    const body = openModal(`Edit ${inv.invoiceNo}`, `<form id="edit-inv-form" class="form-grid">${input("Date", "postedAt", "date", postedDate, "required")}<div class="field"><label for="inv-dsr">DSR</label><select id="inv-dsr" name="dsrId">${dsrOpts}</select></div><div class="field span-2"><label for="inv-notes">Notes</label><input id="inv-notes" name="notes" maxlength="500" value="${esc(inv.notes || "")}"></div><div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#edit-inv-form").onsubmit = async (event) => {
       event.preventDefault();
-      const body = Object.fromEntries(new FormData(event.currentTarget));
-      if (!body.dsrId) body.dsrId = null;
-      try { await api(`/api/invoices/${inv.id}`, { method: "PATCH", body }); toast("Invoice updated"); renderPage(); } catch (e) { toast(e.message, true); }
+      const payload = Object.fromEntries(new FormData(event.currentTarget));
+      if (!payload.dsrId) payload.dsrId = null;
+      try { await api(`/api/invoices/${inv.id}`, { method: "PATCH", body: payload }); closeModal(); toast("Invoice updated"); renderPage(); } catch (e) { toast(e.message, true); }
     };
   }));
   main.querySelectorAll("[data-delete-inv]").forEach((button) => button.addEventListener("click", async () => {
-    if (!confirm(`Delete invoice "${button.dataset.invNo}"?\n\nThis will also reverse its debit entry from the shop ledger.`)) return;
-    try { const res = await api(`/api/invoices/${button.dataset.deleteInv}`, { method: "DELETE" }); toast(res.message || "Invoice deleted"); renderPage(); } catch (e) { toast(e.message, true); }
+    if (!confirm(`Delete "${button.dataset.invNo}"?\nIts ledger entry will be reversed.`)) return;
+    try { const res = await api(`/api/invoices/${button.dataset.deleteInv}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
 }
 
 async function showReports(main) {
   const from = dateInput(new Date(Date.now() - 6 * 86400000)); const to = dateInput();
   const [shopsData, productsData, usersData] = await Promise.all([api("/api/shops"), api("/api/products"), isManager() ? api("/api/users") : Promise.resolve({ users: [] })]);
-  const shops = `<option value="">All accessible shops</option>${shopsData.shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
+  const shops = `<option value="">All shops</option>${shopsData.shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
   const brands = [...new Set(productsData.products.map((p) => p.brand.name))].sort();
   const brandOptions = `<option value="">All brands</option>${brands.map((brand) => `<option value="${esc(brand)}">${esc(brand)}</option>`).join("")}`;
   const staff = usersData.users;
   const dsrs = `<option value="">All DSRs</option>${staff.filter((u) => u.role === "dsr").map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
-  const bookers = `<option value="">All order bookers</option>${staff.filter((u) => u.role === "order_booker").map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
-  const people = isManager() ? `${select("DSR", "report-dsr", dsrs)}${select("Order Booker", "report-booker", bookers)}` : "";
-  main.innerHTML = `${pageHead("Reports", "Review staff performance, shop balances, daily brand sales and date-filtered invoices.")}<div class="panel"><div class="report-filters"><label class="subtle">From <input id="report-from" type="date" value="${from}"></label><label class="subtle">To <input id="report-to" type="date" value="${to}"></label>${select("Shop", "report-shop", shops)}${people}<button class="btn" id="load-report">Run report</button><button class="btn secondary" id="export-csv">Export CSV</button><button class="btn secondary" id="export-pdf">Export PDF</button></div><p class="subtle">Daily brand reports include cartons, pieces, quantity, gross, tax, discounts and final sales. Choose a pack size for 25-piece, 50-piece or other summaries.</p><div class="report-filters"><label class="subtle">Daily report date <input id="brand-date" type="date" value="${to}"></label><label class="subtle">Pieces per pack <input id="piece-size" type="number" min="1" value="25" style="width:90px"></label>${select("Brand", "report-brand", brandOptions)}<button class="btn secondary" id="load-brands">Daily brand report</button></div></div><div id="report-output" style="margin-top:16px"></div>`;
+  const bookers = `<option value="">All bookers</option>${staff.filter((u) => u.role === "order_booker").map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
+  const people = isManager() ? `${select("DSR", "report-dsr", dsrs)}${select("Booker", "report-booker", bookers)}` : "";
+  main.innerHTML = `${pageHead("Reports")}<div class="panel"><div class="report-filters">${input("From", "report-from", "date", from)}${input("To", "report-to", "date", to)}${select("Shop", "report-shop", shops)}${people}<button class="btn" id="load-report">Sales report</button><button class="btn secondary" id="export-csv">CSV</button><button class="btn secondary" id="export-pdf">PDF</button></div><hr class="divider"><div class="report-filters">${input("Brand date", "brand-date", "date", to)}${input("Pack size", "piece-size", "number", "25", 'min="1" style="width:90px"')}${select("Brand", "report-brand", brandOptions)}<button class="btn secondary" id="load-brands">Daily brand report</button></div></div><div id="report-output" style="margin-top:16px"></div>`;
   const filters = () => {
     const query = new URLSearchParams({ from: document.getElementById("report-from").value, to: document.getElementById("report-to").value });
     const shop = document.getElementById("report-shop").value; const dsr = document.getElementById("report-dsr")?.value; const booker = document.getElementById("report-booker")?.value;
     if (shop) query.set("shopId", shop); if (dsr) query.set("dsrId", dsr); if (booker) query.set("orderBookerId", booker);
     return query;
   };
-  document.getElementById("load-report").onclick = async () => { try { const report = await api(`/api/reports/summary?${filters()}`); document.getElementById("report-output").innerHTML = panel("Sales summary", `<div class="pill-row"><span class="pill">${report.invoiceCount} invoices</span><span class="pill">Gross ${money(report.gross)}</span><span class="pill">Tax ${money(report.tax)}</span><span class="pill">Discounts ${money(report.discounts)}</span><span class="pill">Net ${money(report.net)}</span></div>${table(["Invoice", "Shop", "DSR", "Order Booker", "Date", "Gross", "Tax", "Discount", "Net"], report.invoices.map((i) => `<tr><td>${esc(i.invoiceNo)}</td><td>${esc(i.shop)}</td><td>${esc(i.dsr || "—")}</td><td>${esc(i.orderBooker || "—")}</td><td>${dateText(i.postedAt)}</td><td class="num">${money(i.gross)}</td><td class="num">${money(i.tax)}</td><td class="num">${money(i.discounts)}</td><td class="num">${money(i.net)}</td></tr>`))}`); } catch (e) { toast(e.message, true); } };
-  document.getElementById("load-brands").onclick = async () => { try { const query = filters(); query.set("date", document.getElementById("brand-date").value); query.set("pieceSize", document.getElementById("piece-size").value || "0"); const brand = document.getElementById("report-brand").value; if (brand) query.set("brand", brand); const report = await api(`/api/reports/brands/daily?${query}`); const packSize = Number(report.pieceSize); document.getElementById("report-output").innerHTML = panel(`Daily brand report · ${esc(report.date)} · ${packSize} pieces per pack`, table(["Brand", "Cartons", "Pieces", "Quantity", "Whole packs", "Gross", "Tax", "Discounts", "Final sales"], report.rows.map((row) => `<tr><td>${esc(row.brand)}</td><td class="num">${row.cartons}</td><td class="num">${row.pieces}</td><td class="num">${row.quantity}</td><td>${Math.floor(row.quantity / packSize)} packs · ${row.quantity % packSize} left</td><td class="num">${money(row.gross)}</td><td class="num">${money(row.tax)}</td><td class="num">${money(row.discounts)}</td><td class="num">${money(row.finalSales)}</td></tr>`))); } catch (e) { toast(e.message, true); } };
+  document.getElementById("load-report").onclick = async () => { try { const report = await api(`/api/reports/summary?${filters()}`); document.getElementById("report-output").innerHTML = panel("Sales summary", `<div class="pill-row" style="margin-bottom:12px"><span class="pill">${report.invoiceCount} invoices</span><span class="pill">Gross ${money(report.gross)}</span><span class="pill">Tax ${money(report.tax)}</span><span class="pill">Discounts ${money(report.discounts)}</span><span class="pill">Net ${money(report.net)}</span></div>${table(["Invoice", "Shop", "DSR", "Booker", "Date", "Gross", "Tax", "Discount", "Net"], report.invoices.map((i) => `<tr><td class="mono">${esc(i.invoiceNo)}</td><td>${esc(i.shop)}</td><td>${esc(i.dsr || "—")}</td><td>${esc(i.orderBooker || "—")}</td><td>${dateText(i.postedAt)}</td><td class="num">${money(i.gross)}</td><td class="num">${money(i.tax)}</td><td class="num">${money(i.discounts)}</td><td class="num">${money(i.net)}</td></tr>`))}`); } catch (e) { toast(e.message, true); } };
+  document.getElementById("load-brands").onclick = async () => { try { const query = filters(); query.set("date", document.getElementById("brand-date").value); query.set("pieceSize", document.getElementById("piece-size").value || "0"); const brand = document.getElementById("report-brand").value; if (brand) query.set("brand", brand); const report = await api(`/api/reports/brands/daily?${query}`); const packSize = Number(report.pieceSize); document.getElementById("report-output").innerHTML = panel(`Daily brands · ${esc(report.date)}`, table(["Brand", "Cartons", "Pieces", "Qty", "Packs", "Gross", "Tax", "Discount", "Net"], report.rows.map((row) => `<tr><td><strong>${esc(row.brand)}</strong></td><td class="num">${row.cartons}</td><td class="num">${row.pieces}</td><td class="num">${row.quantity}</td><td>${Math.floor(row.quantity / packSize)}p · ${row.quantity % packSize}pc</td><td class="num">${money(row.gross)}</td><td class="num">${money(row.tax)}</td><td class="num">${money(row.discounts)}</td><td class="num">${money(row.finalSales)}</td></tr>`))); } catch (e) { toast(e.message, true); } };
   document.getElementById("export-csv").onclick = () => { window.location.href = `/api/reports/export.csv?${filters()}`; };
   document.getElementById("export-pdf").onclick = () => { window.location.href = `/api/reports/export.pdf?${filters()}`; };
 }
@@ -1081,9 +1209,9 @@ async function showAudit(main) {
   if (!isManager()) throw new Error("Only owners and administrators can view the audit log.");
   const { logs } = await api("/api/audit");
   const entityTypes = [...new Set(logs.map((l) => l.entityType).filter(Boolean))].sort();
-  const renderRows = (list) => list.map((log) => `<tr><td>${dateText(log.createdAt)} <span class="muted">${new Date(log.createdAt).toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit" })}</span></td><td><strong>${esc(log.actor?.name || "System")}</strong></td><td><span class="status ${auditBadgeClass(log.action)}">${esc(log.action)}</span></td><td>${esc(log.entityType)}${log.entityId ? `<div class="muted">${esc(log.entityId.slice(0, 14))}</div>` : ""}</td><td>${formatAuditMeta(log.metadata)}</td></tr>`);
-  const toolbar = `<div class="toolbar"><input type="search" id="audit-search" class="search-input" placeholder="Search actor, action, details…"><select id="audit-entity"><option value="">All record types</option>${entityTypes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("")}</select></div>`;
-  main.innerHTML = `${pageHead("Audit log", "A complete chronological record of account, financial, edit, and delete actions.", toolbar)}<div id="audit-table-wrap">${panel(`Recent activity (${logs.length})`, table(["Time", "Actor", "Action", "Record", "Details"], renderRows(logs)))}</div>`;
+  const renderRows = (list) => list.map((log) => `<tr><td>${dateText(log.createdAt)} <span class="muted">${new Date(log.createdAt).toLocaleTimeString("en-PK", { hour: "2-digit", minute: "2-digit" })}</span></td><td><strong>${esc(log.actor?.name || "System")}</strong></td><td><span class="status ${auditBadgeClass(log.action)}">${esc(log.action)}</span></td><td>${esc(log.entityType)}${log.entityId ? `<div class="muted mono">${esc(log.entityId.slice(0, 12))}</div>` : ""}</td><td>${formatAuditMeta(log.metadata)}</td></tr>`);
+  const toolbar = `<div class="toolbar"><input type="search" id="audit-search" class="search-input" placeholder="Search actor, action…"><select id="audit-entity"><option value="">All types</option>${entityTypes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("")}</select></div>`;
+  main.innerHTML = `${pageHead("Audit log", `${logs.length} events`, toolbar)}<div id="audit-table-wrap">${panel("Activity", table(["Time", "Actor", "Action", "Record", "Details"], renderRows(logs)))}</div>`;
   const applyFilter = () => {
     const q = (document.getElementById("audit-search").value || "").trim().toLowerCase();
     const ent = document.getElementById("audit-entity").value;
@@ -1093,7 +1221,7 @@ async function showAudit(main) {
       const hay = `${log.actor?.name || ""} ${log.action} ${log.entityType} ${log.entityId || ""} ${JSON.stringify(log.metadata || {})}`.toLowerCase();
       return hay.includes(q);
     });
-    document.getElementById("audit-table-wrap").innerHTML = panel(`Recent activity (${filtered.length} of ${logs.length})`, table(["Time", "Actor", "Action", "Record", "Details"], renderRows(filtered)));
+    document.getElementById("audit-table-wrap").innerHTML = panel(`Activity (${filtered.length})`, table(["Time", "Actor", "Action", "Record", "Details"], renderRows(filtered)));
   };
   document.getElementById("audit-search").addEventListener("input", applyFilter);
   document.getElementById("audit-entity").addEventListener("change", applyFilter);
