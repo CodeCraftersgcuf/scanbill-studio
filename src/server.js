@@ -952,6 +952,16 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
   for (const log of confirmLogs) {
     if (log.entityId && !confirmMap.has(log.entityId)) confirmMap.set(log.entityId, log);
   }
+  const clearedPayments = invoiceIds.length
+    ? await prisma.payment.groupBy({
+        by: ["invoiceId"],
+        where: { invoiceId: { in: invoiceIds }, status: "cleared" },
+        _sum: { amount: true },
+      })
+    : [];
+  const paidByInvoice = new Map(
+    clearedPayments.map((row) => [row.invoiceId, new Prisma.Decimal(row._sum.amount || 0)])
+  );
 
   const pickGroups = new Map();
   const manualInvoices = [];
@@ -979,6 +989,8 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
   let totalBilled = new Prisma.Decimal(0);
   let totalReturned = new Prisma.Decimal(0);
   let confirmedNetSale = new Prisma.Decimal(0);
+  let totalReceived = new Prisma.Decimal(0);
+  let totalPendingAmount = new Prisma.Decimal(0);
   let confirmedCount = 0;
 
   for (const [importId, group] of pickGroups.entries()) {
@@ -987,6 +999,8 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
     const origSum = group.reduce((acc, inv) => acc.plus(inv.netAmount), new Prisma.Decimal(0));
     const retSum = group.reduce((acc, inv) => acc.plus(inv.returns.filter((r) => r.status === "approved").reduce((s, r) => s.plus(r.totalAmount), new Prisma.Decimal(0))), new Prisma.Decimal(0));
     const finalNet = Prisma.Decimal.max(0, origSum.minus(retSum));
+    const recSum = group.reduce((acc, inv) => acc.plus(paidByInvoice.get(inv.id) || 0), new Prisma.Decimal(0));
+    const pendingSum = Prisma.Decimal.max(0, finalNet.minus(recSum));
     const allConfirmed = group.length > 0 && group.every((inv) => confirmMap.has(inv.id));
     const latestLog = group.map((inv) => confirmMap.get(inv.id)).filter(Boolean).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0] || null;
     const firstDsr = group.find((inv) => inv.dsr)?.dsr || (parsed.dsrName ? { id: parsed.dsrId || null, name: parsed.dsrName } : null);
@@ -1006,6 +1020,8 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
       : [];
     totalBilled = totalBilled.plus(origSum);
     totalReturned = totalReturned.plus(retSum);
+    totalReceived = totalReceived.plus(recSum);
+    totalPendingAmount = totalPendingAmount.plus(pendingSum);
     if (allConfirmed) {
       confirmedCount += 1;
       confirmedNetSale = confirmedNetSale.plus(finalNet);
@@ -1023,6 +1039,8 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
       originalNet: origSum.toFixed(2),
       returnedAmount: retSum.toFixed(2),
       finalNetAmount: finalNet.toFixed(2),
+      receivedAmount: recSum.toFixed(2),
+      pendingAmount: pendingSum.toFixed(2),
       confirmed: allConfirmed,
       confirmedAt: latestLog ? latestLog.createdAt : null,
       confirmedBy: latestLog?.actor?.name || null,
@@ -1032,10 +1050,14 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
   for (const inv of manualInvoices) {
     const retSum = inv.returns.filter((r) => r.status === "approved").reduce((acc, r) => acc.plus(r.totalAmount), new Prisma.Decimal(0));
     const finalNet = Prisma.Decimal.max(0, inv.netAmount.minus(retSum));
+    const recSum = paidByInvoice.get(inv.id) || new Prisma.Decimal(0);
+    const pendingSum = Prisma.Decimal.max(0, finalNet.minus(recSum));
     const log = confirmMap.get(inv.id) || null;
     const confirmed = Boolean(log);
     totalBilled = totalBilled.plus(inv.netAmount);
     totalReturned = totalReturned.plus(retSum);
+    totalReceived = totalReceived.plus(recSum);
+    totalPendingAmount = totalPendingAmount.plus(pendingSum);
     if (confirmed) {
       confirmedCount += 1;
       confirmedNetSale = confirmedNetSale.plus(finalNet);
@@ -1059,6 +1081,8 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
       originalNet: inv.netAmount.toFixed(2),
       returnedAmount: retSum.toFixed(2),
       finalNetAmount: finalNet.toFixed(2),
+      receivedAmount: recSum.toFixed(2),
+      pendingAmount: pendingSum.toFixed(2),
       confirmed,
       confirmedAt: log ? log.createdAt : null,
       confirmedBy: log?.actor?.name || null,
@@ -1075,13 +1099,47 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
       totalBilled: totalBilled.toFixed(2),
       totalReturned: totalReturned.toFixed(2),
       confirmedNetSale: confirmedNetSale.toFixed(2),
+      totalReceived: totalReceived.toFixed(2),
+      totalPendingAmount: totalPendingAmount.toFixed(2),
     },
   });
 }));
 
+async function recordReceivedPayment(tx, { targetInvoice, actor, receivedDec, paymentMethod, paymentReference }) {
+  const createdPayment = await tx.payment.create({
+    data: {
+      shopId: targetInvoice.shopId,
+      invoiceId: targetInvoice.id,
+      createdById: actor.id,
+      reviewedById: actor.id,
+      idempotencyKey: randomKey(),
+      method: paymentMethod,
+      amount: receivedDec,
+      status: "cleared",
+      reference: optionalText(paymentReference, 100) || `Settlement · ${targetInvoice.invoiceNo}`.slice(0, 100),
+      paymentDate: targetInvoice.postedAt,
+      clearedAt: new Date(),
+    },
+  });
+  await tx.shopLedger.create({
+    data: {
+      shopId: targetInvoice.shopId,
+      referenceType: "payment",
+      referenceId: createdPayment.id,
+      description: `Received (${paymentMethod.replaceAll("_", " ")}) · ${targetInvoice.invoiceNo}`.slice(0, 200),
+      credit: receivedDec,
+      occurredAt: targetInvoice.postedAt,
+    },
+  });
+  return createdPayment;
+}
+
 app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
   const input = z.object({
     reason: z.string().trim().max(500).optional(),
+    receivedAmount: z.string().optional(),
+    paymentMethod: z.enum(["cash", "bank_transfer", "mobile_wallet", "cheque", "other"]).optional().default("cash"),
+    paymentReference: z.string().max(100).optional(),
     items: z.array(z.object({
       productId: z.string().min(1),
       shopId: z.string().optional(),
@@ -1100,11 +1158,12 @@ app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRol
   const result = await prisma.$transaction(async (tx) => {
     const invoiceIds = invoices.map((i) => i.id);
     const totalPickNet = invoices.reduce((acc, i) => acc.plus(i.netAmount), new Prisma.Decimal(0));
-    const existingReturns = await tx.returnRecord.aggregate({
-      where: { invoiceId: { in: invoiceIds }, status: "approved" },
-      _sum: { totalAmount: true },
-    });
+    const [existingReturns, existingPaid] = await Promise.all([
+      tx.returnRecord.aggregate({ where: { invoiceId: { in: invoiceIds }, status: "approved" }, _sum: { totalAmount: true } }),
+      tx.payment.aggregate({ where: { invoiceId: { in: invoiceIds }, status: "cleared" }, _sum: { amount: true } }),
+    ]);
     const prevReturned = new Prisma.Decimal(existingReturns._sum.totalAmount || 0);
+    const prevPaid = new Prisma.Decimal(existingPaid._sum.amount || 0);
     let newReturnTotal = new Prisma.Decimal(0);
     if (input.items.length > 0) {
       const byInvoice = new Map();
@@ -1149,17 +1208,36 @@ app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRol
         });
       }
     }
+    const totalReturned = prevReturned.plus(newReturnTotal);
+    const confirmedNetAmount = Prisma.Decimal.max(0, totalPickNet.minus(totalReturned));
+    let newPaid = new Prisma.Decimal(0);
+    if (input.receivedAmount !== undefined && String(input.receivedAmount).trim() !== "" && Number(input.receivedAmount) > 0) {
+      newPaid = amount(input.receivedAmount, "received amount");
+      if (prevPaid.plus(newPaid).greaterThan(confirmedNetAmount)) {
+        throw httpError(400, `Received amount exceeds remaining balance (Rs ${Prisma.Decimal.max(0, confirmedNetAmount.minus(prevPaid)).toFixed(2)})`);
+      }
+      await recordReceivedPayment(tx, {
+        targetInvoice: invoices[0],
+        actor,
+        receivedDec: newPaid,
+        paymentMethod: input.paymentMethod,
+        paymentReference: input.paymentReference,
+      });
+    }
+    const totalReceived = prevPaid.plus(newPaid);
+    const pendingAmount = Prisma.Decimal.max(0, confirmedNetAmount.minus(totalReceived));
     for (const inv of invoices) {
       await audit(tx, actor.id, "invoice.confirmed", "invoice", inv.id, { invoiceNo: inv.invoiceNo, picklistImportId: importId });
     }
-    const totalReturned = prevReturned.plus(newReturnTotal);
-    const confirmedNetAmount = Prisma.Decimal.max(0, totalPickNet.minus(totalReturned));
     await audit(tx, actor.id, "picklist.confirmed", "document_import", importId, {
       invoiceCount: invoices.length,
       originalNet: totalPickNet.toFixed(2),
       returnedAmount: totalReturned.toFixed(2),
       confirmedNetAmount: confirmedNetAmount.toFixed(2),
+      receivedAmount: totalReceived.toFixed(2),
+      pendingAmount: pendingAmount.toFixed(2),
       ...(newReturnTotal.greaterThan(0) ? { newReturn: newReturnTotal.toFixed(2) } : {}),
+      ...(newPaid.greaterThan(0) ? { newPayment: newPaid.toFixed(2) } : {}),
     });
     return {
       importId,
@@ -1167,6 +1245,8 @@ app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRol
       originalNet: totalPickNet.toFixed(2),
       returnedAmount: totalReturned.toFixed(2),
       confirmedNetAmount: confirmedNetAmount.toFixed(2),
+      receivedAmount: totalReceived.toFixed(2),
+      pendingAmount: pendingAmount.toFixed(2),
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
   res.json(result);
@@ -1175,6 +1255,9 @@ app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRol
 app.post("/api/invoices/:id/confirm-sale", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
   const input = z.object({
     reason: z.string().trim().max(500).optional(),
+    receivedAmount: z.string().optional(),
+    paymentMethod: z.enum(["cash", "bank_transfer", "mobile_wallet", "cheque", "other"]).optional().default("cash"),
+    paymentReference: z.string().max(100).optional(),
     items: z.array(z.object({
       productId: z.string().min(1),
       quantity: z.number().int().positive().max(1_000_000),
@@ -1187,11 +1270,12 @@ app.post("/api/invoices/:id/confirm-sale", requireAuth, requireRole("owner", "ad
   }
   const actor = req.session.user;
   const result = await prisma.$transaction(async (tx) => {
-    const existingReturns = await tx.returnRecord.aggregate({
-      where: { invoiceId: invoice.id, status: "approved" },
-      _sum: { totalAmount: true },
-    });
+    const [existingReturns, existingPaid] = await Promise.all([
+      tx.returnRecord.aggregate({ where: { invoiceId: invoice.id, status: "approved" }, _sum: { totalAmount: true } }),
+      tx.payment.aggregate({ where: { invoiceId: invoice.id, status: "cleared" }, _sum: { amount: true } }),
+    ]);
     const prevReturned = new Prisma.Decimal(existingReturns._sum.totalAmount || 0);
+    const prevPaid = new Prisma.Decimal(existingPaid._sum.amount || 0);
     let newReturnTotal = new Prisma.Decimal(0);
     if (input.items.length > 0) {
       const validated = [];
@@ -1232,12 +1316,31 @@ app.post("/api/invoices/:id/confirm-sale", requireAuth, requireRole("owner", "ad
     }
     const totalReturned = prevReturned.plus(newReturnTotal);
     const confirmedNetAmount = Prisma.Decimal.max(0, invoice.netAmount.minus(totalReturned));
+    let newPaid = new Prisma.Decimal(0);
+    if (input.receivedAmount !== undefined && String(input.receivedAmount).trim() !== "" && Number(input.receivedAmount) > 0) {
+      newPaid = amount(input.receivedAmount, "received amount");
+      if (prevPaid.plus(newPaid).greaterThan(confirmedNetAmount)) {
+        throw httpError(400, `Received amount exceeds remaining balance (Rs ${Prisma.Decimal.max(0, confirmedNetAmount.minus(prevPaid)).toFixed(2)})`);
+      }
+      await recordReceivedPayment(tx, {
+        targetInvoice: invoice,
+        actor,
+        receivedDec: newPaid,
+        paymentMethod: input.paymentMethod,
+        paymentReference: input.paymentReference,
+      });
+    }
+    const totalReceived = prevPaid.plus(newPaid);
+    const pendingAmount = Prisma.Decimal.max(0, confirmedNetAmount.minus(totalReceived));
     await audit(tx, actor.id, "invoice.confirmed", "invoice", invoice.id, {
       invoiceNo: invoice.invoiceNo,
       originalNet: invoice.netAmount.toFixed(2),
       returnedAmount: totalReturned.toFixed(2),
       confirmedNetAmount: confirmedNetAmount.toFixed(2),
+      receivedAmount: totalReceived.toFixed(2),
+      pendingAmount: pendingAmount.toFixed(2),
       ...(newReturnTotal.greaterThan(0) ? { newReturn: newReturnTotal.toFixed(2) } : {}),
+      ...(newPaid.greaterThan(0) ? { newPayment: newPaid.toFixed(2) } : {}),
     });
     return {
       invoiceId: invoice.id,
@@ -1245,6 +1348,8 @@ app.post("/api/invoices/:id/confirm-sale", requireAuth, requireRole("owner", "ad
       originalNet: invoice.netAmount.toFixed(2),
       returnedAmount: totalReturned.toFixed(2),
       confirmedNetAmount: confirmedNetAmount.toFixed(2),
+      receivedAmount: totalReceived.toFixed(2),
+      pendingAmount: pendingAmount.toFixed(2),
     };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   res.json(result);

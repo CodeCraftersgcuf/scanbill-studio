@@ -1062,6 +1062,9 @@ async function showReturns(main) {
       ? statusBadge("cleared", "Confirmed")
       : statusBadge("pending", "Pending");
     const retVal = Number(entry.returnedAmount || 0);
+    const recVal = Number(entry.receivedAmount || 0);
+    const pendVal = Number(entry.pendingAmount || 0);
+    const key = `${esc(entry.entryType)}:${esc(entry.id)}`;
     return `<tr>
       <td class="mono"><strong>${esc(entry.reference)}</strong></td>
       <td>${esc(entry.dsr?.name || "—")}</td>
@@ -1069,10 +1072,13 @@ async function showReturns(main) {
       <td class="num">${money(entry.originalNet)}</td>
       <td class="num">${retVal > 0 ? `<span style="color:var(--red);font-weight:700">- ${money(retVal)}</span>` : "—"}</td>
       <td class="num"><strong>${money(entry.finalNetAmount)}</strong></td>
+      <td class="num">${recVal > 0 ? `<span style="color:var(--green);font-weight:700">${money(recVal)}</span>` : "—"}</td>
+      <td class="num">${pendVal > 0 ? `<span style="color:var(--amber);font-weight:700">${money(pendVal)}</span>` : `<span class="muted">${money(0)}</span>`}</td>
       <td>${statusHtml}</td>
       <td><div class="actions">
-        ${canCollect() ? `<button class="btn secondary small" data-bill-return="${esc(entry.entryType)}:${esc(entry.id)}">Edit / Return</button>` : ""}
-        ${canCollect() && !entry.confirmed ? `<button class="btn small" data-bill-confirm="${esc(entry.entryType)}:${esc(entry.id)}">Confirm</button>` : ""}
+        ${canCollect() ? `<button class="btn secondary small" data-bill-return="${key}">Edit / Return</button>` : ""}
+        ${canCollect() && !entry.confirmed ? `<button class="btn small" data-bill-confirm="${key}">Confirm</button>` : ""}
+        ${canCollect() && entry.confirmed && pendVal > 0 ? `<button class="btn small" data-bill-confirm="${key}">+ Receive</button>` : ""}
       </div></td>
     </tr>`;
   });
@@ -1092,12 +1098,12 @@ async function showReturns(main) {
   </div>`;
   main.innerHTML = `${pageHead("Returns", `${selectedDate} · ${s.billCount} ${s.billCount === 1 ? "entry" : "entries"}`, toolbar)}
     <div class="grid kpi-grid">
-      <div class="kpi"><div class="kpi-label">Billed (${s.billCount})</div><div class="kpi-value mono">${money(s.totalBilled)}</div></div>
-      <div class="kpi"><div class="kpi-label">Returns</div><div class="kpi-value mono">${money(s.totalReturned)}</div></div>
-      <div class="kpi"><div class="kpi-label">Confirmed Net Sale</div><div class="kpi-value mono">${money(s.confirmedNetSale)}</div><div class="kpi-foot">${s.confirmedCount} confirmed</div></div>
-      <div class="kpi"><div class="kpi-label">Pending Confirmation</div><div class="kpi-value mono">${s.pendingCount}</div><div class="kpi-foot">Awaiting check</div></div>
+      <div class="kpi"><div class="kpi-label">Billed (${s.billCount})</div><div class="kpi-value mono">${money(s.totalBilled)}</div><div class="kpi-foot">${Number(s.totalReturned || 0) > 0 ? `Returns: ${money(s.totalReturned)}` : "No returns"}</div></div>
+      <div class="kpi"><div class="kpi-label">Confirmed Net Sale</div><div class="kpi-value mono">${money(s.confirmedNetSale)}</div><div class="kpi-foot">${s.confirmedCount} confirmed · ${s.pendingCount} pending</div></div>
+      <div class="kpi"><div class="kpi-label">Received</div><div class="kpi-value mono" style="color:var(--green)">${money(s.totalReceived)}</div><div class="kpi-foot">Cleared collections</div></div>
+      <div class="kpi"><div class="kpi-label">Pending Balance</div><div class="kpi-value mono" style="color:${Number(s.totalPendingAmount || 0) > 0 ? "var(--amber)" : ""}">${money(s.totalPendingAmount)}</div><div class="kpi-foot">Remaining due</div></div>
     </div>
-    <div id="daily-bills-wrap">${panel("Daily pick lists & manual bills", table(["Pick List / Bill", "DSR", "Details", "Billed", "Returned", "Net Sale", "Status", "Actions"], billRows, `No pick lists or bills found for ${selectedDate}.`))}</div>
+    <div id="daily-bills-wrap">${panel("Daily pick lists & manual bills", table(["Pick List / Bill", "DSR", "Details", "Billed", "Returned", "Net Sale", "Received", "Pending", "Status", "Actions"], billRows, `No pick lists or bills found for ${selectedDate}.`))}</div>
     <div style="height:16px"></div>
     <div id="returns-table-wrap">${panel(`Recorded returns (${returns.length})`, table(["Shop / Date", "Reason", "Items", "Amount", "Status", "Actions"], returnRows, "No return records yet."))}</div>`;
   bindSearch("return-search", document.getElementById("daily-bills-wrap"));
@@ -1114,22 +1120,79 @@ async function showReturns(main) {
     const id = key.slice(idx + 1);
     return (daily.entries || []).find((e) => e.entryType === type && e.id === id);
   };
+  const payMethodOptions = [["cash", "Cash"], ["bank_transfer", "Bank transfer"], ["mobile_wallet", "Mobile wallet"], ["cheque", "Cheque"], ["other", "Other"]].map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
 
-  main.querySelectorAll("[data-bill-confirm]").forEach((button) => button.addEventListener("click", async () => {
+  main.querySelectorAll("[data-bill-confirm]").forEach((button) => button.addEventListener("click", () => {
     const entry = findEntry(button.dataset.billConfirm);
     if (!entry) return;
-    button.disabled = true;
-    const url = entry.entryType === "picklist"
-      ? `/api/returns/picklist/${encodeURIComponent(entry.id)}/confirm-sale`
-      : `/api/invoices/${encodeURIComponent(entry.id)}/confirm-sale`;
-    try {
-      await api(url, { method: "POST", body: { items: [] } });
-      toast(`${entry.reference} confirmed (${money(entry.finalNetAmount)} added to Net Sale)`);
-      renderPage();
-    } catch (e) {
-      toast(e.message, true);
-      button.disabled = false;
-    }
+    const isPick = entry.entryType === "picklist";
+    const netSale = Number(entry.finalNetAmount || 0);
+    const alreadyPaid = Number(entry.receivedAmount || 0);
+    const remainingDue = Math.max(0, netSale - alreadyPaid);
+    const title = entry.confirmed ? `Receive payment · ${entry.reference}` : `Confirm & Receive · ${entry.reference}`;
+    const body = openModal(title, `
+      <div class="return-bill-meta">
+        <div><span>${isPick ? "Pick list" : "Shop"}</span><strong>${esc(isPick ? `${entry.shopCount} shops` : entry.shopName)}</strong></div>
+        <div><span>DSR</span><strong>${esc(entry.dsr?.name || "—")}</strong></div>
+        <div><span>Net Sale</span><strong class="mono">${money(netSale)}</strong></div>
+        <div><span>Already Paid</span><strong class="mono">${money(alreadyPaid)}</strong></div>
+      </div>
+      <form id="confirm-receive-form" class="form-grid">
+        ${input("Amount received now (Rs)", "receivedAmount", "number", remainingDue.toFixed(2), `min="0" max="${remainingDue.toFixed(2)}" step="0.01" required`)}
+        ${select("Payment method", "paymentMethod", payMethodOptions, true)}
+        <div class="span-2">${input("Reference / note (optional)", "paymentReference", "text", "", 'maxlength="100" placeholder="Cash received, receipt no…"')}</div>
+        <div class="span-2 return-totals-box" style="margin-top:4px">
+          <div class="total-row"><span>Net Sale</span><strong class="mono">${money(netSale)}</strong></div>
+          <div class="total-row"><span>Already received</span><strong class="mono">${money(alreadyPaid)}</strong></div>
+          <div class="total-row"><span>Received now</span><strong class="mono" id="cr-now" style="color:var(--green)">${money(remainingDue)}</strong></div>
+          <div class="total-row final"><span>Remaining pending</span><strong class="mono" id="cr-pending" style="color:var(--amber)">Rs 0.00</strong></div>
+        </div>
+        <div class="span-2 actions" style="margin-top:12px;justify-content:flex-end">
+          <button type="button" class="btn secondary" data-close-modal>Cancel</button>
+          <button type="submit" class="btn" id="cr-submit">${entry.confirmed ? "Save Payment" : "Confirm & Save"}</button>
+        </div>
+      </form>
+    `);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    const amtInput = body.querySelector('[name="receivedAmount"]');
+    const recalcCr = () => {
+      const now = Math.max(0, Number(amtInput.value || 0));
+      const rem = Math.max(0, remainingDue - now);
+      const exceeds = now > remainingDue + 0.005;
+      body.querySelector("#cr-now").textContent = money(now);
+      body.querySelector("#cr-pending").textContent = money(rem);
+      body.querySelector("#cr-pending").style.color = exceeds ? "var(--red)" : (rem > 0 ? "var(--amber)" : "var(--green)");
+      body.querySelector("#cr-submit").disabled = exceeds;
+    };
+    amtInput.oninput = recalcCr;
+    recalcCr();
+    body.querySelector("#confirm-receive-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const btn = body.querySelector("#cr-submit");
+      btn.disabled = true;
+      const fd = new FormData(event.currentTarget);
+      const receivedVal = String(Number(fd.get("receivedAmount") || 0).toFixed(2));
+      const url = isPick
+        ? `/api/returns/picklist/${encodeURIComponent(entry.id)}/confirm-sale`
+        : `/api/invoices/${encodeURIComponent(entry.id)}/confirm-sale`;
+      try {
+        const res = await api(url, {
+          method: "POST",
+          body: {
+            items: [],
+            receivedAmount: receivedVal,
+            paymentMethod: fd.get("paymentMethod") || "cash",
+            paymentReference: fd.get("paymentReference") || undefined,
+          },
+        });
+        closeModal();
+        toast(`Saved! Received: ${money(res.receivedAmount)} · Pending: ${money(res.pendingAmount)}`);
+        renderPage();
+      } catch (e) {
+        toast(e.message, true);
+        btn.disabled = false;
+      }
+    };
   }));
 
   main.querySelectorAll("[data-bill-return]").forEach((button) => button.addEventListener("click", () => {
@@ -1173,11 +1236,12 @@ async function showReturns(main) {
       : "";
     const originalNet = Number(entry.originalNet || 0);
     const prevReturned = Number(entry.returnedAmount || 0);
+    const prevPaid = Number(entry.receivedAmount || 0);
     const body = openModal(`Edit & Confirm · ${entry.reference}`, `
       <div class="return-bill-meta">
         <div><span>${isPick ? "Pick list" : "Shop"}</span><strong>${esc(isPick ? `${entry.shopCount} shops` : entry.shopName)}</strong></div>
         <div><span>DSR</span><strong>${esc(entry.dsr?.name || "—")}</strong></div>
-        <div><span>Source</span><strong>${isPick ? "Pick list" : "Manual bill"}</strong></div>
+        <div><span>Already Paid</span><strong class="mono">${money(prevPaid)}</strong></div>
         <div><span>Original Net</span><strong class="mono">${money(originalNet)}</strong></div>
       </div>
       <form id="bill-confirm-form">
@@ -1190,12 +1254,16 @@ async function showReturns(main) {
         <div class="form-grid">
           ${shopPicker}
           ${input("Reason", "reason", "text", isPick ? "Pick list return" : "Returned / unsold goods", 'maxlength="500"')}
+          ${input("Amount received now (Rs)", "receivedAmount", "number", "0", 'min="0" step="0.01"')}
+          ${select("Payment method", "paymentMethod", payMethodOptions, false)}
         </div>
         <div class="return-totals-box">
           <div class="total-row"><span>Original total</span><strong class="mono">${money(originalNet)}</strong></div>
           ${prevReturned > 0 ? `<div class="total-row"><span>Previous returns</span><strong class="mono" style="color:var(--red)">- ${money(prevReturned)}</strong></div>` : ""}
           <div class="total-row"><span>New return total</span><strong class="mono" id="calc-new-ret" style="color:var(--red)">- Rs 0.00</strong></div>
           <div class="total-row final"><span>Final Net Sale</span><strong class="mono" id="calc-final-net">${money(Math.max(0, originalNet - prevReturned))}</strong></div>
+          <div class="total-row"><span>Received now</span><strong class="mono" id="calc-rec-now" style="color:var(--green)">Rs 0.00</strong></div>
+          <div class="total-row"><span>Remaining pending</span><strong class="mono" id="calc-pending-bal" style="color:var(--amber)">${money(Math.max(0, originalNet - prevReturned - prevPaid))}</strong></div>
         </div>
         <div class="actions" style="margin-top:14px;justify-content:flex-end">
           <button type="button" class="btn secondary" data-close-modal>Cancel</button>
@@ -1205,6 +1273,7 @@ async function showReturns(main) {
     `, { wide: true });
     body.querySelector("[data-close-modal]").onclick = closeModal;
     const linesWrap = body.querySelector("#ret-lines");
+    const recInput = body.querySelector('[name="receivedAmount"]');
     const recalc = () => {
       let newRet = 0;
       linesWrap.querySelectorAll(".return-line-row").forEach((row) => {
@@ -1212,11 +1281,16 @@ async function showReturns(main) {
         if (amt > 0) newRet += amt;
       });
       const finalNet = Math.max(0, originalNet - prevReturned - newRet);
+      const recNow = Math.max(0, Number(recInput.value || 0));
+      const pendingBal = Math.max(0, finalNet - prevPaid - recNow);
+      const exceeds = (prevReturned + newRet > originalNet + 0.005) || (prevPaid + recNow > finalNet + 0.005);
       body.querySelector("#calc-new-ret").textContent = `- ${money(newRet)}`;
       body.querySelector("#calc-final-net").textContent = money(finalNet);
-      const exceeds = prevReturned + newRet > originalNet + 0.005;
+      body.querySelector("#calc-rec-now").textContent = money(recNow);
+      body.querySelector("#calc-pending-bal").textContent = money(pendingBal);
       body.querySelector("#confirm-save-btn").disabled = exceeds;
-      body.querySelector("#calc-final-net").style.color = exceeds ? "var(--red)" : "";
+      body.querySelector("#calc-final-net").style.color = prevReturned + newRet > originalNet + 0.005 ? "var(--red)" : "";
+      body.querySelector("#calc-pending-bal").style.color = prevPaid + recNow > finalNet + 0.005 ? "var(--red)" : (pendingBal > 0 ? "var(--amber)" : "var(--green)");
     };
     const bindRow = (row) => {
       const prodSel = row.querySelector('[data-ret-field="productId"]');
@@ -1244,6 +1318,7 @@ async function showReturns(main) {
       linesWrap.insertAdjacentHTML("beforeend", lineHtml());
       bindRow(linesWrap.lastElementChild);
     };
+    recInput.oninput = recalc;
     recalc();
     body.querySelector("#bill-confirm-form").onsubmit = async (event) => {
       event.preventDefault();
@@ -1260,13 +1335,15 @@ async function showReturns(main) {
         }
       }
       const reason = body.querySelector('[name="reason"]').value.trim() || "Returned goods";
+      const recNowVal = String(Number(recInput.value || 0).toFixed(2));
+      const payMethod = body.querySelector('[name="paymentMethod"]').value || "cash";
       const url = isPick
         ? `/api/returns/picklist/${encodeURIComponent(entry.id)}/confirm-sale`
         : `/api/invoices/${encodeURIComponent(entry.id)}/confirm-sale`;
       try {
-        const res = await api(url, { method: "POST", body: { reason, items } });
+        const res = await api(url, { method: "POST", body: { reason, items, receivedAmount: recNowVal, paymentMethod: payMethod } });
         closeModal();
-        toast(`Confirmed! Net Sale: ${money(res.confirmedNetAmount)}${items.length ? ` (Returned ${money(res.returnedAmount)})` : ""}`);
+        toast(`Saved! Net: ${money(res.confirmedNetAmount)} · Received: ${money(res.receivedAmount)} · Pending: ${money(res.pendingAmount)}`);
         renderPage();
       } catch (e) {
         toast(e.message, true);
