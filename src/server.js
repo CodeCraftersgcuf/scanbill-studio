@@ -1099,6 +1099,34 @@ app.delete("/api/returns/:id", requireAuth, requireRole("owner", "admin"), async
   res.json({ message: existing.status === "approved" ? "Approved return deleted and reversed from shop ledger." : "Return deleted." });
 }));
 
+function extractPicklistNoFromGroup(group) {
+  for (const inv of group || []) {
+    const match = String(inv.notes || "").match(/^Pick list\s+([^\s·]+)/i);
+    if (match?.[1]) return match[1].trim();
+  }
+  return "";
+}
+
+function findMatchingPickImport(importId, group, importMap, recentImports = []) {
+  const direct = importMap?.get(importId);
+  if (direct) return direct;
+  const picklistNo = extractPicklistNoFromGroup(group).toUpperCase();
+  const invoiceNos = new Set(
+    (group || []).map((inv) => String(inv.invoiceNo || "").trim().toUpperCase()).filter(Boolean)
+  );
+  for (const candidate of recentImports) {
+    const parsed = candidate?.parsedData && typeof candidate.parsedData === "object" ? candidate.parsedData : null;
+    if (!parsed || parsed.kind !== "picklist") continue;
+    const candNo = String(parsed.picklistNo || "").trim().toUpperCase();
+    if (picklistNo && candNo && candNo === picklistNo) return candidate;
+    if (invoiceNos.size > 0 && Array.isArray(parsed.invoices)) {
+      const hasOverlap = parsed.invoices.some((r) => invoiceNos.has(String(r?.invoiceNo || "").trim().toUpperCase()));
+      if (hasOverlap) return candidate;
+    }
+  }
+  return null;
+}
+
 app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
   const dateStr = req.query.date ? String(req.query.date) : pakistanDateString();
   const from = parseDate(dateStr, "date");
@@ -1167,6 +1195,14 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
     }),
   ]);
   const importMap = new Map(imports.map((imp) => [imp.id, imp]));
+  const hasMissingImport = importIds.some((id) => !importMap.has(id));
+  const recentImports = hasMissingImport
+    ? await prisma.documentImport.findMany({
+        select: { id: true, originalName: true, parsedData: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      })
+    : [];
   const productBySku = new Map();
   const productByName = new Map();
   for (const prod of allProducts) {
@@ -1185,8 +1221,9 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
   let confirmedCount = 0;
 
   for (const [importId, group] of pickGroups.entries()) {
-    const imp = importMap.get(importId);
+    const imp = findMatchingPickImport(importId, group, importMap, recentImports);
     const parsed = imp?.parsedData && typeof imp.parsedData === "object" ? imp.parsedData : {};
+    const fallbackRef = extractPicklistNoFromGroup(group);
     const origSum = group.reduce((acc, inv) => acc.plus(inv.netAmount), new Prisma.Decimal(0));
     const retSum = group.reduce((acc, inv) => acc.plus(inv.returns.filter((r) => r.status === "approved").reduce((s, r) => s.plus(r.totalAmount), new Prisma.Decimal(0))), new Prisma.Decimal(0));
     const finalNet = Prisma.Decimal.max(0, origSum.minus(retSum));
@@ -1232,7 +1269,7 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
     entries.push({
       entryType: "picklist",
       id: importId,
-      reference: parsed.picklistNo || imp?.originalName || "Pick list",
+      reference: parsed.picklistNo || imp?.originalName || fallbackRef || "Pick list",
       route: parsed.route || "",
       postedAt: group[0].postedAt,
       dsr: firstDsr,
@@ -1861,18 +1898,26 @@ app.get("/api/imports/:id/pdf", requireAuth, asyncRoute(async (req, res) => {
   ]);
   const productBySku = new Map(rateProducts.map((p) => [String(p.sku || "").trim().toUpperCase(), p]));
   const productByName = new Map(rateProducts.map((p) => [String(p.name || "").trim().toLowerCase(), p]));
-  const canSeeImport = item && canReadImport(req.session.user, item);
+  let resolvedItem = item;
+  if (!resolvedItem && linkedInvoices.length > 0) {
+    const recentImports = await prisma.documentImport.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 100,
+    });
+    resolvedItem = findMatchingPickImport(id, linkedInvoices, null, recentImports);
+  }
+  const canSeeImport = resolvedItem && canReadImport(req.session.user, resolvedItem);
   if (!canSeeImport && !linkedInvoices.length) throw httpError(404, "Pick list not found");
 
-  const parsed = canSeeImport && item.parsedData && typeof item.parsedData === "object" ? item.parsedData : {};
+  const parsed = canSeeImport && resolvedItem.parsedData && typeof resolvedItem.parsedData === "object" ? resolvedItem.parsedData : {};
   const isConfirmed = linkedInvoices.length
     ? (await prisma.auditLog.count({ where: { action: "picklist.confirmed", entityType: "document_import", entityId: id } })) > 0
     : false;
-  const picklistNo = String(parsed.picklistNo || (canSeeImport ? item.originalName : "") || "Pick List").trim();
+  const picklistNo = String(parsed.picklistNo || (canSeeImport ? resolvedItem.originalName : "") || extractPicklistNoFromGroup(linkedInvoices) || "Pick List").trim();
   const safeFile = picklistNo.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "pick-list";
   const dsrName = parsed.dsrName || linkedInvoices.find((i) => i.dsr)?.dsr?.name || "—";
   const routeName = parsed.route || linkedInvoices.find((i) => i.shop?.territory)?.shop?.territory || "—";
-  const deliveryDate = parsed.deliveryDate || (linkedInvoices[0] ? linkedInvoices[0].postedAt.toLocaleDateString("en-PK") : (canSeeImport ? item.createdAt.toLocaleDateString("en-PK") : "—"));
+  const deliveryDate = parsed.deliveryDate || (linkedInvoices[0] ? linkedInvoices[0].postedAt.toLocaleDateString("en-PK") : (canSeeImport ? resolvedItem.createdAt.toLocaleDateString("en-PK") : "—"));
   const productRows = Array.isArray(parsed.items) ? parsed.items : [];
   const invoiceRows = linkedInvoices.length
     ? linkedInvoices.map((inv, idx) => ({
