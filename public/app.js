@@ -792,8 +792,8 @@ async function showBill(main) {
   };
 }
 async function showScan(main) {
-  const [{ imports }, { dsrs }] = await Promise.all([api("/api/imports"), api("/api/import-dsrs")]);
-  state.imports = imports; state.importDsrs = dsrs;
+  const [{ imports }, { dsrs }, { products }] = await Promise.all([api("/api/imports"), api("/api/import-dsrs"), api("/api/products")]);
+  state.imports = imports; state.importDsrs = dsrs; state.rateProducts = products;
   state.scanKind ||= state.user.role === "order_booker" ? "bill" : "picklist";
   if (state.user.role === "dsr") state.scanDsrId = state.user.id;
   const dsrOptions = (selected = "") => `<option value="">Select DSR…</option>${state.importDsrs.map(d => `<option value="${esc(d.id)}" ${d.id === selected ? "selected" : ""}>${esc(d.name)}</option>`).join("")}`;
@@ -870,13 +870,26 @@ async function showScan(main) {
   });
 }
 const pickFields = [
-  ["productCode", "Product Code", "text", "110px"],
-  ["productName", "Product Description", "text", "240px"],
-  ["cartons", "Cartons (CS)", "number", "86px"],
-  ["pieces", "Pieces (PC)", "number", "86px"],
-  ["grossAmount", "Gross Amount (Rs)", "decimal", "125px"],
-  ["weight", "Weight (kg)", "decimal", "96px"],
+  ["productCode", "Product Code", "text", "105px"],
+  ["productName", "Product Description", "text", "220px"],
+  ["cartons", "Cartons (CS)", "number", "80px"],
+  ["pieces", "Pieces (PC)", "number", "80px"],
+  ["netRate", "Net PC (Rs)", "decimal", "105px"],
+  ["netAmount", "Net Amount (Rs)", "decimal", "125px"],
+  ["weight", "Weight (kg)", "decimal", "92px"],
 ];
+function matchRateProduct(code, name, products = state.rateProducts || []) {
+  const cleanCode = String(code || "").trim().toUpperCase();
+  if (cleanCode) {
+    const bySku = products.find((p) => String(p.sku || "").trim().toUpperCase() === cleanCode);
+    if (bySku) return bySku;
+  }
+  const cleanName = String(name || "").trim().toLowerCase();
+  if (cleanName) {
+    return products.find((p) => String(p.name || "").trim().toLowerCase() === cleanName) || null;
+  }
+  return null;
+}
 const invoiceFields = [
   ["invoiceNo", "Invoice", "text", "130px"],
   ["customerCode", "Customer Code", "text", "125px"],
@@ -926,6 +939,22 @@ async function showImport(id, supplied) {
       ? `<img class="document-preview" src="${fileUrl}" alt="Original document">`
       : "";
   const shops = isPick ? [] : (await api("/api/shops")).shops;
+  if (isPick && !(state.rateProducts && state.rateProducts.length)) {
+    state.rateProducts = (await api("/api/products")).products;
+  }
+  const rateProducts = state.rateProducts || [];
+  const hydratedItems = isPick
+    ? (parsed.items || []).map((row) => {
+        const matched = matchRateProduct(row.productCode, row.productName, rateProducts);
+        const pcsPerCs = Number(matched?.piecesPerCarton || 1);
+        const hasSavedRate = row.netRate !== undefined && row.netRate !== null && String(row.netRate).trim() !== "";
+        const netRateNum = hasSavedRate ? Number(row.netRate) : Number(matched?.rates?.[0]?.pieceRate || 0);
+        const qty = Number(row.cartons || 0) * pcsPerCs + Number(row.pieces || 0);
+        const hasSavedNet = row.netAmount !== undefined && row.netAmount !== null && String(row.netAmount).trim() !== "";
+        const netAmountNum = hasSavedRate && hasSavedNet ? Number(row.netAmount) : qty * netRateNum;
+        return { ...row, netRate: netRateNum.toFixed(2), netAmount: netAmountNum.toFixed(2) };
+      })
+    : (parsed.items || []);
   const shopControl = isPick
     ? ""
     : select("Associate shop", "import-shop", '<option value="">No shop selected</option>' + shops.map((s) => `<option value="${esc(s.id)}" ${item.shopId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join(""));
@@ -981,7 +1010,7 @@ async function showImport(id, supplied) {
             <div class="picklist-company-box">
               <div class="picklist-meta-item"><label for="pick-company">Distributor / Company</label><input id="pick-company" value="${esc(parsed.companyName || "")}" placeholder="Company name"></div>
               <div class="picklist-live-stats" id="picklist-live-stats">
-                <div class="picklist-stat"><div class="picklist-stat-label">Product Gross</div><div class="picklist-stat-value" id="stat-gross">Rs 0.00</div></div>
+                <div class="picklist-stat"><div class="picklist-stat-label">Product Net</div><div class="picklist-stat-value" id="stat-product-net">Rs 0.00</div></div>
                 <div class="picklist-stat"><div class="picklist-stat-label">Customer Net</div><div class="picklist-stat-value" id="stat-net">Rs 0.00</div></div>
                 <div class="picklist-stat"><div class="picklist-stat-label">Qty & Weight</div><div class="picklist-stat-value" id="stat-qty">0 CS · 0 PC</div></div>
               </div>
@@ -992,11 +1021,14 @@ async function showImport(id, supplied) {
           <div class="picklist-section-head">
             <div>
               <h3>Product Summary</h3>
-              <span class="subtle">Edit cartons, pieces, gross amount, or weight — totals update automatically below.</span>
+              <span class="subtle">Rates are matched from your Rate Book (Net PC) by SKU — edit cartons, pieces, or Net PC to recalculate totals.</span>
             </div>
-            <button type="button" class="btn secondary small" data-add-row="product-review-rows">+ Add Product Row</button>
+            <div class="actions">
+              <button type="button" class="btn secondary small" id="refresh-rate-book-btn">Refresh Rate Book</button>
+              <button type="button" class="btn secondary small" data-add-row="product-review-rows">+ Add Product Row</button>
+            </div>
           </div>
-          ${importTable("product-review-rows", pickFields, parsed.items || [], `<tr><td colspan="3"><strong>Total</strong></td><td class="num" id="foot-cartons">0 CS</td><td class="num" id="foot-pieces">0 PC</td><td class="num" id="foot-gross">Rs 0.00</td><td class="num" id="foot-weight">0.00 kg</td><td></td></tr>`)}
+          ${importTable("product-review-rows", pickFields, hydratedItems, `<tr><td colspan="3"><strong>Total</strong></td><td class="num" id="foot-cartons">0 CS</td><td class="num" id="foot-pieces">0 PC</td><td class="num">—</td><td class="num"><strong id="foot-product-net">Rs 0.00</strong></td><td class="num" id="foot-weight">0.00 kg</td><td></td></tr>`)}
 
           <div class="picklist-section-head" style="margin-top:28px">
             <div>
@@ -1012,10 +1044,9 @@ async function showImport(id, supplied) {
               <div><strong>Printed PDF Totals (Reference Check)</strong><p>Automatically compared against your edited table totals above.</p></div>
               <button type="button" class="btn secondary small" id="sync-printed-totals">Sync Printed Totals to Table</button>
             </div>
-            <div class="form-grid" style="grid-template-columns:repeat(5,minmax(0,1fr));gap:10px">
+            <div class="form-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));gap:10px">
               ${input("Printed Cartons", "printed-cartons", "number", parsed.statedCartons ?? "", 'min="0" step="1"')}
               ${input("Printed Pieces", "printed-pieces", "number", parsed.statedPieces ?? "", 'min="0" step="1"')}
-              ${input("Printed Gross (Rs)", "printed-gross", "number", parsed.statedGross ?? "", 'min="0" step="0.001"')}
               ${input("Printed Weight (kg)", "printed-weight", "number", parsed.statedWeight ?? "", 'min="0" step="0.01"')}
               ${input("Printed Net (Rs)", "printed-net", "number", parsed.statedTotal ?? "", 'min="0" step="0.001"')}
             </div>
@@ -1093,7 +1124,6 @@ async function showImport(id, supplied) {
       data.companyName = value("pick-company");
       data.invoices = importRows("invoice-review-rows", invoiceFields);
       data.extractedLineCount = items.length + data.invoices.length;
-      data.statedGross = value("printed-gross") || null;
       data.statedWeight = value("printed-weight") || null;
       data.statedCartons = value("printed-cartons") === "" ? null : Number(value("printed-cartons"));
       data.statedPieces = value("printed-pieces") === "" ? null : Number(value("printed-pieces"));
@@ -1102,10 +1132,30 @@ async function showImport(id, supplied) {
     return { data, items };
   }
 
+  function updateProductRowNet(tr, rematched = false) {
+    if (!isPick || !tr) return;
+    const codeEl = tr.querySelector('[data-field="productCode"]');
+    const nameEl = tr.querySelector('[data-field="productName"]');
+    const csEl = tr.querySelector('[data-field="cartons"]');
+    const pcEl = tr.querySelector('[data-field="pieces"]');
+    const rateEl = tr.querySelector('[data-field="netRate"]');
+    const netEl = tr.querySelector('[data-field="netAmount"]');
+    if (!rateEl || !netEl) return;
+    const matched = matchRateProduct(codeEl?.value, nameEl?.value, state.rateProducts || []);
+    const pcsPerCs = Number(matched?.piecesPerCarton || 1);
+    if (rematched && matched?.rates?.[0]) {
+      rateEl.value = Number(matched.rates[0].pieceRate || 0).toFixed(2);
+    }
+    const qty = Number(csEl?.value || 0) * pcsPerCs + Number(pcEl?.value || 0);
+    const rate = Number(rateEl.value || 0);
+    netEl.value = (qty * rate).toFixed(2);
+  }
+
   function updateSummary() {
     const products = importRows("product-review-rows", fields);
     const invoices = isPick ? importRows("invoice-review-rows", invoiceFields) : [];
-    const gross = sum(products, "grossAmount");
+    const productNet = isPick ? sum(products, "netAmount") : 0;
+    const gross = isPick ? 0 : sum(products, "grossAmount");
     const net = sum(invoices, "netAmount");
     const cartons = sum(products, "cartons");
     const pieces = sum(products, "pieces");
@@ -1114,11 +1164,12 @@ async function showImport(id, supplied) {
     const setEl = (elId, txt) => { const node = document.getElementById(elId); if (node) node.textContent = txt; };
     setEl("foot-cartons", `${cartons} CS`);
     setEl("foot-pieces", `${pieces} PC`);
+    setEl("foot-product-net", money(productNet));
     setEl("foot-gross", money(gross));
     setEl("foot-weight", `${weight.toFixed(2)} kg`);
     setEl("foot-inv-label", `Total (${invoices.length} ${invoices.length === 1 ? "invoice" : "invoices"})`);
     setEl("foot-net", money(net));
-    setEl("stat-gross", money(gross));
+    setEl("stat-product-net", money(productNet));
     setEl("stat-net", money(net));
     setEl("stat-qty", `${cartons} CS · ${pieces} PC · ${weight.toFixed(2)} kg`);
 
@@ -1133,14 +1184,14 @@ async function showImport(id, supplied) {
       return raw !== undefined && raw !== "" && Math.abs(Number(raw) - actual) > 0.005;
     };
     const mismatch = isPick
-      ? check("printed-gross", gross) || check("printed-net", net) || check("printed-cartons", cartons) || check("printed-pieces", pieces)
+      ? check("printed-net", net) || check("printed-cartons", cartons) || check("printed-pieces", pieces)
       : check("printed-net", gross);
 
     const summaryEl = document.getElementById("review-summary");
     if (summaryEl) {
       summaryEl.innerHTML = `<span class="pill">${products.length} products</span>${isPick ? `<span class="pill">${invoices.length} shops / invoices</span>` : `<span class="pill">Gross ${money(gross)}</span>`}${mismatch ? '<span class="status pending">Edited totals differ from printed PDF values</span>' : '<span class="status cleared">Totals match printed values</span>'}`;
     }
-    return { mismatch, products, invoices, gross, net, cartons, pieces, weight };
+    return { mismatch, products, invoices, productNet, gross, net, cartons, pieces, weight };
   }
 
   editor.querySelectorAll("[data-add-row]").forEach((btn) => {
@@ -1148,12 +1199,37 @@ async function showImport(id, supplied) {
       const targetId = btn.dataset.addRow;
       const body = document.getElementById(targetId);
       const rowFields = targetId === "invoice-review-rows" ? invoiceFields : fields;
-      const defaults = targetId === "invoice-review-rows" ? { salesRoute: document.getElementById("pick-route")?.value || "" } : {};
+      const defaults = targetId === "invoice-review-rows"
+        ? { salesRoute: document.getElementById("pick-route")?.value || "" }
+        : (isPick ? { netRate: "0.00", netAmount: "0.00" } : {});
       body.insertAdjacentHTML("beforeend", editableImportRow(rowFields, defaults, body.children.length));
       renumberRows(targetId);
       updateSummary();
     };
   });
+
+  const refreshRatesBtn = document.getElementById("refresh-rate-book-btn");
+  if (refreshRatesBtn) {
+    refreshRatesBtn.onclick = async () => {
+      refreshRatesBtn.disabled = true;
+      try {
+        state.rateProducts = (await api("/api/products")).products;
+        let matchedCount = 0;
+        document.querySelectorAll("#product-review-rows tr").forEach((tr) => {
+          const code = tr.querySelector('[data-field="productCode"]')?.value;
+          const name = tr.querySelector('[data-field="productName"]')?.value;
+          if (matchRateProduct(code, name, state.rateProducts)) matchedCount += 1;
+          updateProductRowNet(tr, true);
+        });
+        updateSummary();
+        toast(`Rate Book refreshed (${matchedCount} SKUs matched)`);
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        refreshRatesBtn.disabled = false;
+      }
+    };
+  }
 
   editor.onclick = (event) => {
     if (event.target.matches("[data-remove-row]")) {
@@ -1163,8 +1239,21 @@ async function showImport(id, supplied) {
       updateSummary();
     }
   };
-  editor.oninput = updateSummary;
-  editor.onchange = updateSummary;
+  const handleRowEdit = (event) => {
+    const target = event.target;
+    if (isPick && target.closest("#product-review-rows")) {
+      const field = target.dataset?.field;
+      const tr = target.closest("tr");
+      if (field === "productCode" || field === "productName") {
+        updateProductRowNet(tr, true);
+      } else if (field === "cartons" || field === "pieces" || field === "netRate") {
+        updateProductRowNet(tr, false);
+      }
+    }
+    updateSummary();
+  };
+  editor.oninput = handleRowEdit;
+  editor.onchange = handleRowEdit;
   updateSummary();
 
   const togglePdfBtn = document.getElementById("toggle-pdf-preview");
@@ -1183,7 +1272,6 @@ async function showImport(id, supplied) {
       const setVal = (elId, val) => { const el = document.getElementById(elId); if (el) el.value = val; };
       setVal("printed-cartons", String(totals.cartons));
       setVal("printed-pieces", String(totals.pieces));
-      setVal("printed-gross", totals.gross.toFixed(2));
       setVal("printed-weight", totals.weight.toFixed(2));
       setVal("printed-net", totals.net.toFixed(2));
       updateSummary();

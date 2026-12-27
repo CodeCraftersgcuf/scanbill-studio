@@ -1700,8 +1700,11 @@ app.post("/api/imports/:id/finalize", requireAuth, requireRole("owner", "admin",
         const brand = await tx.brand.upsert({ where: { name: brandName }, create: { name: brandName }, update: {} });
         const createdProduct = await tx.product.create({ data: { brandId: brand.id, sku: productCode.slice(0, 60), name: productName.slice(0, 160), unit: "piece", piecesPerCarton: 1 } });
         const qty = Math.max(0, Number(item.pieces || 0)) + Math.max(0, Number(item.cartons || 0));
+        const savedNetRate = Number(item.netRate || 0);
         const grossDec = new Prisma.Decimal(Number(item.grossAmount || 0).toFixed(2));
-        const pieceRate = qty > 0 && grossDec.greaterThan(0) ? grossDec.div(qty).toDecimalPlaces(4) : new Prisma.Decimal(0);
+        const pieceRate = savedNetRate > 0
+          ? new Prisma.Decimal(savedNetRate.toFixed(4))
+          : (qty > 0 && grossDec.greaterThan(0) ? grossDec.div(qty).toDecimalPlaces(4) : new Prisma.Decimal(0));
         await tx.productRate.create({ data: { productId: createdProduct.id, effectiveAt: deliveryDate, cartonRate: new Prisma.Decimal(0), pieceRate } });
         productsCreated += 1;
       }
@@ -1813,7 +1816,7 @@ app.delete("/api/imports/:id", requireAuth, asyncRoute(async (req, res) => {
 app.get("/api/imports/:id/pdf", requireAuth, asyncRoute(async (req, res) => {
   const id = req.params.id;
   const shopIds = (await prisma.shop.findMany({ where: accessibleShopWhere(req.session.user), select: { id: true } })).map((s) => s.id);
-  const [item, linkedInvoices] = await Promise.all([
+  const [item, linkedInvoices, rateProducts] = await Promise.all([
     prisma.documentImport.findUnique({ where: { id } }),
     prisma.invoice.findMany({
       where: { shopId: { in: shopIds }, idempotencyKey: { startsWith: `picklist:${id}:` } },
@@ -1825,7 +1828,13 @@ app.get("/api/imports/:id/pdf", requireAuth, asyncRoute(async (req, res) => {
       },
       orderBy: [{ postedAt: "asc" }, { invoiceNo: "asc" }],
     }),
+    prisma.product.findMany({
+      where: { active: true },
+      include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+    }),
   ]);
+  const productBySku = new Map(rateProducts.map((p) => [String(p.sku || "").trim().toUpperCase(), p]));
+  const productByName = new Map(rateProducts.map((p) => [String(p.name || "").trim().toLowerCase(), p]));
   const canSeeImport = item && canReadImport(req.session.user, item);
   if (!canSeeImport && !linkedInvoices.length) throw httpError(404, "Pick list not found");
 
@@ -1907,36 +1916,46 @@ app.get("/api/imports/:id/pdf", requireAuth, asyncRoute(async (req, res) => {
     const py = doc.y;
     doc.save().rect(left, py, width, 19).fill("#eef6f2").restore();
     doc.font("Helvetica-Bold").fontSize(8).fillColor("#35524c")
-      .text("No", left + 6, py + 5.5, { width: 24 })
-      .text("Code", left + 32, py + 5.5, { width: 62 })
-      .text("Product Description", left + 98, py + 5.5, { width: 210 })
-      .text("Qty (CS / PC)", left + 312, py + 5.5, { width: 78, align: "right" })
-      .text("Gross (Rs)", left + 396, py + 5.5, { width: 70, align: "right" })
-      .text("Weight", left + 470, py + 5.5, { width: 47, align: "right" });
+      .text("No", left + 6, py + 5.5, { width: 22 })
+      .text("Code", left + 30, py + 5.5, { width: 56 })
+      .text("Product Description", left + 90, py + 5.5, { width: 168 })
+      .text("Qty (CS / PC)", left + 260, py + 5.5, { width: 68, align: "right" })
+      .text("Net PC", left + 332, py + 5.5, { width: 58, align: "right" })
+      .text("Net Amount", left + 394, py + 5.5, { width: 74, align: "right" })
+      .text("Weight", left + 472, py + 5.5, { width: 45, align: "right" });
     doc.y = py + 22;
-    let sumCs = 0, sumPc = 0, sumGross = 0, sumWt = 0;
+    let sumCs = 0, sumPc = 0, sumNetAmt = 0, sumWt = 0;
     productRows.forEach((p, idx) => {
       ensureSpace(18);
-      const cs = Number(p.cartons || 0), pc = Number(p.pieces || 0), gr = Number(p.grossAmount || 0), wt = Number(p.weight || 0);
-      sumCs += cs; sumPc += pc; sumGross += gr; sumWt += wt;
+      const cs = Number(p.cartons || 0), pc = Number(p.pieces || 0), wt = Number(p.weight || 0);
+      const matched = productBySku.get(String(p.productCode || "").trim().toUpperCase())
+        || productByName.get(String(p.productName || "").trim().toLowerCase());
+      const pcsPerCs = Number(matched?.piecesPerCarton || 1);
+      const hasSavedRate = p.netRate !== undefined && p.netRate !== null && String(p.netRate).trim() !== "";
+      const netRate = hasSavedRate ? Number(p.netRate) : Number(matched?.rates?.[0]?.pieceRate || 0);
+      const hasSavedNet = p.netAmount !== undefined && p.netAmount !== null && String(p.netAmount).trim() !== "";
+      const netAmt = hasSavedRate && hasSavedNet ? Number(p.netAmount) : ((cs * pcsPerCs) + pc) * netRate;
+      sumCs += cs; sumPc += pc; sumNetAmt += netAmt; sumWt += wt;
       const ry = doc.y;
-      doc.font("Helvetica").fontSize(8.2).fillColor("#132a27")
-        .text(String(idx + 1), left + 6, ry, { width: 24 })
-        .text(String(p.productCode || "—"), left + 32, ry, { width: 62 })
-        .text(String(p.productName || "—").slice(0, 46), left + 98, ry, { width: 210 })
-        .text(`${cs}CS ${pc}PC`, left + 312, ry, { width: 78, align: "right" })
-        .text(gr.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 396, ry, { width: 70, align: "right" })
-        .text(wt.toFixed(2), left + 470, ry, { width: 47, align: "right" });
+      doc.font("Helvetica").fontSize(8).fillColor("#132a27")
+        .text(String(idx + 1), left + 6, ry, { width: 22 })
+        .text(String(p.productCode || "—"), left + 30, ry, { width: 56 })
+        .text(String(p.productName || "—").slice(0, 38), left + 90, ry, { width: 168 })
+        .text(`${cs}CS ${pc}PC`, left + 260, ry, { width: 68, align: "right" })
+        .text(netRate.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 332, ry, { width: 58, align: "right" })
+        .text(netAmt.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 394, ry, { width: 74, align: "right" })
+        .text(wt.toFixed(2), left + 472, ry, { width: 45, align: "right" });
       doc.save().moveTo(left, ry + 13).lineTo(left + width, ry + 13).strokeColor("#e8efec").lineWidth(0.5).stroke().restore();
       doc.y = ry + 16;
     });
     const ty = doc.y;
     doc.save().rect(left, ty, width, 18).fill("#f4faf7").restore();
     doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0a3330")
-      .text("Total", left + 98, ty + 5, { width: 210 })
-      .text(`${sumCs}CS ${sumPc}PC`, left + 312, ty + 5, { width: 78, align: "right" })
-      .text(sumGross.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 396, ty + 5, { width: 70, align: "right" })
-      .text(sumWt.toFixed(2), left + 470, ty + 5, { width: 47, align: "right" });
+      .text("Total", left + 90, ty + 5, { width: 168 })
+      .text(`${sumCs}CS ${sumPc}PC`, left + 260, ty + 5, { width: 68, align: "right" })
+      .text("—", left + 332, ty + 5, { width: 58, align: "right" })
+      .text(sumNetAmt.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 394, ty + 5, { width: 74, align: "right" })
+      .text(sumWt.toFixed(2), left + 472, ty + 5, { width: 45, align: "right" });
     doc.y = ty + 28;
   }
 
