@@ -2145,3 +2145,69 @@ td .actions {
     grid-column: 1 / -1;
   }
 }
+
+/* Full-width Invoice Builder (/bill) */
+.bill-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.bill-footer-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
+  gap: 16px;
+  margin-top: 16px;
+  align-items: start;
+}
+.bill-table td {
+  padding: 8px 8px;
+  vertical-align: middle;
+}
+.bill-table select,
+.bill-table input {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.bill-table select:focus,
+.bill-table input:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+}
+.bill-table input.num-input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.bill-table .bill-scheme-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 99px;
+  background: var(--mint-soft);
+  border: 1px solid var(--line);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.bill-summary-card {
+  display: grid;
+  gap: 14px;
+}
+.bill-summary-card .totals {
+  width: 100%;
+  margin: 0;
+}
+@media (max-width: 960px) {
+  .bill-top-grid,
+  .bill-footer-grid {
+    grid-template-columns: 1fr;
+  }
+}

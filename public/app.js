@@ -445,68 +445,304 @@ async function showBill(main) {
   const [{ shops }, { products }] = await Promise.all([api("/api/shops"), api("/api/products")]);
   state.lines = state.lines.length ? state.lines : [{ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0", schemeEnabled: false }];
   const shopOptions = `<option value="">Choose shop…</option>${shops.map((s) => `<option value="${esc(s.id)}" ${state.preloadShopId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}`;
-  const taxRate = () => Number(document.getElementById("taxPercent")?.value || 0);
-  const lineRows = () => state.lines.map((line, index) => {
-    const product = products.find((p) => p.id === line.productId);
-    const quantity = Number(line.quantity || 0);
-    const gross = quantity * Number(line.unitRate || 0);
-    const lineTax = Math.round(gross * taxRate()) / 100;
-    const schemeId = document.getElementById("bill-scheme")?.value;
-    const schemeEnabled = document.getElementById("use-schemes")?.checked && Boolean(schemeId);
-    const schemeRule = schemeEnabled ? state.shopSchemes?.find((scheme) => scheme.id === schemeId)?.products.find((entry) => entry.productId === line.productId) : null;
-    const schemeDiscount = schemeRule ? Math.round(gross * Number(schemeRule.discountPercent)) / 100 : 0;
-    const schemeBenefit = schemeRule ? `${schemeRule.freePieces} free · ${money(schemeDiscount)} discount` : schemeEnabled ? "Not applicable" : "None";
-    return `<div class="line-editor" data-line="${index}"><div class="field"><label>Product</label><select data-line-field="productId"><option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}" ${line.productId === p.id ? "selected" : ""}>${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}</select></div><div class="field"><label>Cartons</label><input type="number" min="0" step="1" data-line-field="cartons" value="${esc(line.cartons ?? 0)}"></div><div class="field"><label>Loose pieces</label><input type="number" min="0" step="1" data-line-field="pieces" value="${esc(line.pieces ?? 1)}"></div><div class="field"><label>Qty (pieces)</label><input readonly value="${quantity}" title="${product ? `${quantity} pieces; ${product.piecesPerCarton} pieces per carton` : "Choose a product"}"></div><div class="field"><label>Rate (Rs / pc)</label><input type="number" min="0" step="0.0001" data-line-field="unitRate" value="${esc(line.unitRate)}"></div><div class="field"><label>Gross Amount</label><input readonly value="${money(gross)}"></div><div class="field"><label>Tax %</label><input readonly value="${taxRate().toFixed(3)}%"></div><div class="field"><label>Tax Amount</label><input readonly value="${money(lineTax)}"></div><div class="field"><label>Scheme benefit</label><div class="pill">${esc(schemeBenefit)}</div></div><div class="field"><label>Manual discount (Rs)</label><input type="number" min="0" step="0.01" data-line-field="discountAmount" value="${esc(line.discountAmount || 0)}"></div><button class="btn danger small remove-line" title="Remove line" data-index="${index}">×</button></div>`;
-  }).join("");
-  main.innerHTML = `${pageHead("Create bill")}<form id="bill-form"><div class="grid two-col"><div class="panel"><div class="panel-head"><h2>Customer</h2></div>${select("Shop", "shopId", shopOptions)}<label class="checkbox-row"><input type="checkbox" id="custom-shop"> New shop</label><div id="custom-shop-fields" class="hidden form-grid">${input("Shop name", "customName")}${input("Contact name", "customOwner")}${input("Phone", "customPhone", "tel")}${input("Address", "customAddress")}</div><hr class="divider"><div class="panel-head"><h2>Line items</h2><button class="btn secondary small" type="button" id="add-line">+ Add line</button></div><div id="bill-lines">${lineRows()}</div><hr class="divider"><div class="form-grid">${input("Tax %", "taxPercent", "number", "0", 'min="0" max="100" step="0.001"')}${input("Bill discount (Rs)", "discountAmount", "number", "0", 'min="0" step="0.01"')}</div><label class="checkbox-row"><input type="checkbox" id="use-schemes"> Apply shop scheme</label><div class="field"><label for="bill-scheme">Scheme</label><select id="bill-scheme" disabled><option value="">Select shop first</option></select></div><div class="field"><label for="bill-notes">Notes</label><input id="bill-notes" name="notes" maxlength="500"></div></div><div><div id="bill-preview"></div><div style="height:14px"></div>${panel("Post invoice", `<button class="btn" type="submit" style="width:100%">Post invoice</button>`)}</div></div></form>`;
-  const form = document.getElementById("bill-form"); const shopSelect = document.getElementById("shopId");
-  const refresh = () => {
-    const gross = state.lines.reduce((sum, line) => sum + Math.max(0, Number(line.quantity || 0)) * Math.max(0, Number(line.unitRate || 0)), 0);
-    const taxPercent = Number(form.elements.taxPercent.value || 0); const tax = Math.round(gross * taxPercent) / 100;
-    const selectedScheme = document.getElementById("bill-scheme").value;
-    const schemeEnabled = document.getElementById("use-schemes").checked && Boolean(selectedScheme);
-    const schemeDiscounts = state.lines.reduce((sum, line) => { const rule = schemeEnabled ? state.shopSchemes?.find((scheme) => scheme.id === selectedScheme)?.products.find((entry) => entry.productId === line.productId) : null; const grossLine = Number(line.quantity || 0) * Number(line.unitRate || 0); return sum + (rule ? Math.round(grossLine * Number(rule.discountPercent)) / 100 : 0); }, 0);
-    const discounts = state.lines.reduce((sum, line) => sum + Math.max(0, Number(line.discountAmount || 0)), 0) + schemeDiscounts + Math.max(0, Number(form.elements.discountAmount.value || 0));
-    const final = gross + tax - discounts;
-    document.getElementById("bill-preview").innerHTML = panel("Bill summary", `<div class="totals" style="width:100%"><div class="total-row"><span>Gross amount</span><strong>${money(gross)}</strong></div><div class="total-row"><span>Tax (${taxPercent.toFixed(3)}%)</span><strong>${money(tax)}</strong></div><div class="total-row"><span>Discounts</span><strong>${money(discounts)}</strong></div><div class="total-row final"><span>Final bill</span><strong>${money(final)}</strong></div></div>`);
+  const productOptions = (selected = "") => `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}" ${selected === p.id ? "selected" : ""}>${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`;
+  const getTaxRate = () => Math.max(0, Number(document.getElementById("taxPercent")?.value || 0));
+  const getSchemeContext = () => {
+    const schemeId = document.getElementById("bill-scheme")?.value || "";
+    const enabled = Boolean(document.getElementById("use-schemes")?.checked && schemeId);
+    const scheme = enabled ? state.shopSchemes?.find((s) => s.id === schemeId) : null;
+    return { schemeId, enabled, scheme };
   };
-  const redraw = () => { document.getElementById("bill-lines").innerHTML = lineRows(); bindLines(); refresh(); };
-  const bindLines = () => document.querySelectorAll("[data-line]").forEach((row) => {
-    const index = Number(row.dataset.line);
-    row.querySelectorAll("[data-line-field]").forEach((control) => control.addEventListener("input", () => {
-      const key = control.dataset.lineField; state.lines[index][key] = ["cartons", "pieces"].includes(key) ? Number(control.value || 0) : control.value;
-      if (key === "productId") { const product = products.find((p) => p.id === control.value); state.lines[index].unitRate = product?.rates[0]?.pieceRate || "0"; state.lines[index].quantity = Number(state.lines[index].cartons || 0) * Number(product?.piecesPerCarton || 1) + Number(state.lines[index].pieces || 0); }
-      const product = products.find((p) => p.id === state.lines[index].productId);
-      state.lines[index].quantity = Number(state.lines[index].cartons || 0) * Number(product?.piecesPerCarton || 1) + Number(state.lines[index].pieces || 0);
-      redraw();
-    }));
-    row.querySelector(".remove-line").addEventListener("click", () => { state.lines.splice(index, 1); if (!state.lines.length) state.lines.push({ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0" }); redraw(); });
-  });
+  const computeLine = (line) => {
+    const product = products.find((p) => p.id === line.productId);
+    const pcsPerCs = Number(product?.piecesPerCarton || 1);
+    const cartons = Math.max(0, Number(line.cartons || 0));
+    const pieces = Math.max(0, Number(line.pieces || 0));
+    const quantity = cartons * pcsPerCs + pieces;
+    const rate = Math.max(0, Number(line.unitRate || 0));
+    const gross = quantity * rate;
+    const taxPercent = getTaxRate();
+    const tax = Math.round(gross * taxPercent) / 100;
+    const { enabled, scheme } = getSchemeContext();
+    const rule = scheme?.products.find((entry) => entry.productId === line.productId) || null;
+    const schemeDiscount = rule ? Math.round(gross * Number(rule.discountPercent || 0)) / 100 : 0;
+    let schemeBenefit = "—";
+    if (rule) schemeBenefit = `${rule.freePieces} free · ${money(schemeDiscount)}`;
+    else if (enabled && line.productId) schemeBenefit = "N/A";
+    const manualDiscount = Math.max(0, Number(line.discountAmount || 0));
+    return { product, cartons, pieces, quantity, rate, gross, tax, schemeDiscount, schemeBenefit, manualDiscount };
+  };
+  const renderLineRow = (line, index) => {
+    const c = computeLine(line);
+    return `<tr data-line="${index}">
+      <td class="row-no">${index + 1}</td>
+      <td><select data-line-field="productId" aria-label="Product" style="min-width:210px">${productOptions(line.productId)}</select></td>
+      <td class="num"><input class="num-input" type="number" min="0" step="1" data-line-field="cartons" aria-label="Cartons" value="${esc(line.cartons ?? 0)}" style="min-width:74px"></td>
+      <td class="num"><input class="num-input" type="number" min="0" step="1" data-line-field="pieces" aria-label="Loose pieces" value="${esc(line.pieces ?? 0)}" style="min-width:74px"></td>
+      <td class="num mono"><strong data-out="qty">${c.quantity}</strong></td>
+      <td class="num"><input class="num-input" type="number" min="0" step="0.0001" data-line-field="unitRate" aria-label="Rate per piece" value="${esc(line.unitRate ?? "0")}" style="min-width:96px"></td>
+      <td class="num mono" data-out="gross">${money(c.gross)}</td>
+      <td class="num mono" data-out="tax">${money(c.tax)}</td>
+      <td class="num"><input class="num-input" type="number" min="0" step="0.01" data-line-field="discountAmount" aria-label="Discount" value="${esc(line.discountAmount ?? "0")}" style="min-width:92px"></td>
+      <td><span class="bill-scheme-pill" data-out="scheme">${esc(c.schemeBenefit)}</span></td>
+      <td style="text-align:center"><button type="button" class="btn danger small remove-line" title="Remove line" data-index="${index}">×</button></td>
+    </tr>`;
+  };
+
+  main.innerHTML = `${pageHead("Create bill", "", `<a class="btn secondary small" href="/history" data-goto="history">Bill history</a>`)}
+    <form id="bill-form">
+      <div class="bill-top-grid">
+        <section class="panel">
+          <div class="panel-head"><h2>Customer</h2></div>
+          ${select("Shop", "shopId", shopOptions)}
+          <label class="checkbox-row"><input type="checkbox" id="custom-shop"> Create new shop</label>
+          <div id="custom-shop-fields" class="hidden form-grid" style="margin-top:8px">
+            ${input("Shop name", "customName")}
+            ${input("Contact name", "customOwner")}
+            ${input("Phone", "customPhone", "tel")}
+            ${input("Address", "customAddress")}
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Tax &amp; Schemes</h2></div>
+          <div class="form-grid">
+            ${input("Tax %", "taxPercent", "number", "0", 'min="0" max="100" step="0.001"')}
+            ${input("Bill discount (Rs)", "discountAmount", "number", "0", 'min="0" step="0.01"')}
+          </div>
+          <label class="checkbox-row" style="margin-top:6px"><input type="checkbox" id="use-schemes"> Apply shop scheme</label>
+          <div class="field" style="margin-top:8px">
+            <label for="bill-scheme">Scheme</label>
+            <select id="bill-scheme" disabled><option value="">Select shop first</option></select>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Line items</h2>
+          <button class="btn secondary small" type="button" id="add-line">+ Add line</button>
+        </div>
+        <div class="scroll-table">
+          <table class="bill-table">
+            <thead>
+              <tr>
+                <th style="width:40px;text-align:center">#</th>
+                <th>Product</th>
+                <th class="num">Cartons</th>
+                <th class="num">Pieces</th>
+                <th class="num">Total Qty</th>
+                <th class="num">Rate (Rs)</th>
+                <th class="num">Gross</th>
+                <th class="num">Tax</th>
+                <th class="num">Discount (Rs)</th>
+                <th>Scheme</th>
+                <th style="width:42px"></th>
+              </tr>
+            </thead>
+            <tbody id="bill-lines-body">${state.lines.map(renderLineRow).join("")}</tbody>
+            <tfoot>
+              <tr>
+                <td colspan="2">Total</td>
+                <td class="num" id="bill-foot-cartons">0</td>
+                <td class="num" id="bill-foot-pieces">0</td>
+                <td class="num" id="bill-foot-qty">0</td>
+                <td></td>
+                <td class="num" id="bill-foot-gross">Rs 0.00</td>
+                <td class="num" id="bill-foot-tax">Rs 0.00</td>
+                <td class="num" id="bill-foot-disc">Rs 0.00</td>
+                <td colspan="2"></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+
+      <div class="bill-footer-grid">
+        <section class="panel">
+          <div class="field" style="margin:0">
+            <label for="bill-notes">Notes</label>
+            <textarea id="bill-notes" name="notes" maxlength="500" placeholder="Optional delivery or billing notes…"></textarea>
+          </div>
+        </section>
+        <section class="panel bill-summary-card">
+          <div class="panel-head" style="margin:0"><h2>Bill summary</h2></div>
+          <div class="totals">
+            <div class="total-row"><span>Gross amount</span><strong class="mono" id="sum-gross">Rs 0.00</strong></div>
+            <div class="total-row"><span id="sum-tax-label">Tax (0.000%)</span><strong class="mono" id="sum-tax">Rs 0.00</strong></div>
+            <div class="total-row"><span>Discounts</span><strong class="mono" id="sum-disc">Rs 0.00</strong></div>
+            <div class="total-row final"><span>Final bill</span><strong class="mono" id="sum-final">Rs 0.00</strong></div>
+          </div>
+          <button class="btn" type="submit" style="width:100%;padding:12px 16px;font-size:14px">Post invoice</button>
+        </section>
+      </div>
+    </form>`;
+
+  const form = document.getElementById("bill-form");
+  const shopSelect = document.getElementById("shopId");
+  const tbody = document.getElementById("bill-lines-body");
+
+  const updateTotals = () => {
+    let totalCartons = 0, totalPieces = 0, totalQty = 0, gross = 0, lineDisc = 0, schemeDisc = 0;
+    for (const line of state.lines) {
+      const c = computeLine(line);
+      line.quantity = c.quantity;
+      totalCartons += c.cartons;
+      totalPieces += c.pieces;
+      totalQty += c.quantity;
+      gross += c.gross;
+      lineDisc += c.manualDiscount;
+      schemeDisc += c.schemeDiscount;
+    }
+    const taxPercent = getTaxRate();
+    const tax = Math.round(gross * taxPercent) / 100;
+    const billDisc = Math.max(0, Number(form.elements.discountAmount.value || 0));
+    const totalDisc = lineDisc + schemeDisc + billDisc;
+    const final = gross + tax - totalDisc;
+    const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    setTxt("bill-foot-cartons", String(totalCartons));
+    setTxt("bill-foot-pieces", String(totalPieces));
+    setTxt("bill-foot-qty", String(totalQty));
+    setTxt("bill-foot-gross", money(gross));
+    setTxt("bill-foot-tax", money(tax));
+    setTxt("bill-foot-disc", money(lineDisc));
+    setTxt("sum-gross", money(gross));
+    setTxt("sum-tax-label", `Tax (${taxPercent.toFixed(3)}%)`);
+    setTxt("sum-tax", money(tax));
+    setTxt("sum-disc", money(totalDisc));
+    setTxt("sum-final", money(final));
+  };
+
+  const updateRowOutputs = (index) => {
+    const row = tbody.querySelector(`tr[data-line="${index}"]`);
+    if (!row || !state.lines[index]) return;
+    const c = computeLine(state.lines[index]);
+    state.lines[index].quantity = c.quantity;
+    const qEl = row.querySelector('[data-out="qty"]');
+    const gEl = row.querySelector('[data-out="gross"]');
+    const tEl = row.querySelector('[data-out="tax"]');
+    const sEl = row.querySelector('[data-out="scheme"]');
+    if (qEl) qEl.textContent = String(c.quantity);
+    if (gEl) gEl.textContent = money(c.gross);
+    if (tEl) tEl.textContent = money(c.tax);
+    if (sEl) sEl.textContent = c.schemeBenefit;
+  };
+
+  const updateAllRowOutputs = () => {
+    state.lines.forEach((_, idx) => updateRowOutputs(idx));
+    updateTotals();
+  };
+
+  const bindLines = () => {
+    tbody.querySelectorAll("tr[data-line]").forEach((row) => {
+      const index = Number(row.dataset.line);
+      row.querySelectorAll("[data-line-field]").forEach((control) => {
+        const handler = () => {
+          const key = control.dataset.lineField;
+          if (!state.lines[index]) return;
+          state.lines[index][key] = control.value;
+          if (key === "productId") {
+            const product = products.find((p) => p.id === control.value);
+            const rate = product?.rates[0]?.pieceRate || "0";
+            state.lines[index].unitRate = rate;
+            const rateInput = row.querySelector('[data-line-field="unitRate"]');
+            if (rateInput) rateInput.value = rate;
+          }
+          updateRowOutputs(index);
+          updateTotals();
+        };
+        control.addEventListener(control.tagName === "SELECT" ? "change" : "input", handler);
+      });
+      row.querySelector(".remove-line").addEventListener("click", () => {
+        state.lines.splice(index, 1);
+        if (!state.lines.length) state.lines.push({ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0" });
+        redraw();
+      });
+    });
+  };
+
+  const redraw = () => {
+    tbody.innerHTML = state.lines.map(renderLineRow).join("");
+    bindLines();
+    updateTotals();
+  };
+
   async function refreshShopSchemes() {
     const selectEl = document.getElementById("bill-scheme");
-    if (!shopSelect.value) { state.shopSchemes = []; selectEl.innerHTML = `<option value="">Choose a shop first</option>`; selectEl.disabled = true; redraw(); return; }
-    try { const data = await api(`/api/schemes?shopId=${encodeURIComponent(shopSelect.value)}`); state.shopSchemes = data.schemes.filter((scheme) => scheme.enabledForShop); selectEl.innerHTML = `<option value="">No scheme</option>${state.shopSchemes.map((scheme) => `<option value="${esc(scheme.id)}">${esc(scheme.name)}</option>`).join("")}`; selectEl.disabled = !document.getElementById("use-schemes").checked; redraw(); }
-    catch (error) { state.shopSchemes = []; selectEl.innerHTML = `<option value="">${esc(error.message)}</option>`; selectEl.disabled = true; }
+    if (!shopSelect.value) {
+      state.shopSchemes = [];
+      selectEl.innerHTML = `<option value="">Select shop first</option>`;
+      selectEl.disabled = true;
+      updateAllRowOutputs();
+      return;
+    }
+    try {
+      const data = await api(`/api/schemes?shopId=${encodeURIComponent(shopSelect.value)}`);
+      state.shopSchemes = data.schemes.filter((scheme) => scheme.enabledForShop);
+      selectEl.innerHTML = `<option value="">No scheme</option>${state.shopSchemes.map((scheme) => `<option value="${esc(scheme.id)}">${esc(scheme.name)}</option>`).join("")}`;
+      selectEl.disabled = !document.getElementById("use-schemes").checked;
+      updateAllRowOutputs();
+    } catch (error) {
+      state.shopSchemes = [];
+      selectEl.innerHTML = `<option value="">${esc(error.message)}</option>`;
+      selectEl.disabled = true;
+    }
   }
-  bindLines(); refresh();
-  document.getElementById("add-line").onclick = () => { state.lines.push({ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0" }); redraw(); };
+
+  bindLines();
+  updateTotals();
+  document.getElementById("add-line").onclick = () => {
+    state.lines.push({ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0" });
+    redraw();
+  };
   document.getElementById("custom-shop").onchange = (event) => document.getElementById("custom-shop-fields").classList.toggle("hidden", !event.target.checked);
   shopSelect.onchange = refreshShopSchemes;
-  document.getElementById("bill-scheme").onchange = redraw;
-  document.getElementById("use-schemes").onchange = (event) => { document.getElementById("bill-scheme").disabled = !event.target.checked || !shopSelect.value; redraw(); };
-  form.elements.taxPercent.oninput = () => { redraw(); refresh(); };
-  form.elements.discountAmount.oninput = refresh;
+  document.getElementById("bill-scheme").onchange = updateAllRowOutputs;
+  document.getElementById("use-schemes").onchange = (event) => {
+    document.getElementById("bill-scheme").disabled = !event.target.checked || !shopSelect.value;
+    updateAllRowOutputs();
+  };
+  form.elements.taxPercent.oninput = updateAllRowOutputs;
+  form.elements.discountAmount.oninput = updateTotals;
   form.onsubmit = async (event) => {
     event.preventDefault();
+    const submitBtn = form.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
     try {
       const custom = document.getElementById("custom-shop").checked;
-      const selectedScheme = document.getElementById("bill-scheme").value;
-      const schemesOn = document.getElementById("use-schemes").checked && Boolean(selectedScheme);
-      const body = { shopId: custom ? undefined : shopSelect.value, customShop: custom ? { name: form.elements.customName.value, ownerName: form.elements.customOwner.value, phone: form.elements.customPhone.value, address: form.elements.customAddress.value } : undefined, taxPercent: form.elements.taxPercent.value || "0", discountAmount: form.elements.discountAmount.value || "0", notes: form.elements.notes.value, orderId: state.pendingOrderId || undefined, idempotencyKey: crypto.randomUUID(), lines: state.lines.map((line) => { const applies = schemesOn && state.shopSchemes?.find((scheme) => scheme.id === selectedScheme)?.products.some((entry) => entry.productId === line.productId); return { ...line, quantity: Number(line.quantity), schemeEnabled: Boolean(applies), schemeId: applies ? selectedScheme : undefined }; }) };
-      const result = await api("/api/invoices", { method: "POST", body }); state.lines = []; state.pendingOrderId = null; state.preloadShopId = null;
-      main.innerHTML = `${pageHead("Invoice posted", "Your invoice and shop ledger entry were saved together.")}<div class="panel"><div class="profile-header"><div class="avatar">✓</div><div><h2>${esc(result.invoice.invoiceNo)}</h2><p class="subtle">${esc(result.invoice.shop.name)} · ${money(result.invoice.netAmount)}</p></div></div><div class="actions" style="margin-top:20px"><a class="btn" href="/api/invoices/${encodeURIComponent(result.invoice.id)}/pdf" target="_blank" rel="noopener">Print / save PDF</a><button class="btn secondary" data-next="bill">Create another bill</button></div></div>`;
+      const { enabled: schemesOn, schemeId: selectedScheme, scheme } = getSchemeContext();
+      const body = {
+        shopId: custom ? undefined : shopSelect.value,
+        customShop: custom ? { name: form.elements.customName.value, ownerName: form.elements.customOwner.value, phone: form.elements.customPhone.value, address: form.elements.customAddress.value } : undefined,
+        taxPercent: form.elements.taxPercent.value || "0",
+        discountAmount: form.elements.discountAmount.value || "0",
+        notes: form.elements.notes.value,
+        orderId: state.pendingOrderId || undefined,
+        idempotencyKey: crypto.randomUUID(),
+        lines: state.lines.map((line) => {
+          const c = computeLine(line);
+          const applies = schemesOn && Boolean(scheme?.products.some((entry) => entry.productId === line.productId));
+          return {
+            productId: line.productId,
+            cartons: c.cartons,
+            pieces: c.pieces,
+            quantity: c.quantity,
+            unitRate: String(line.unitRate || "0"),
+            discountAmount: String(line.discountAmount || "0"),
+            schemeEnabled: applies,
+            schemeId: applies ? selectedScheme : undefined,
+          };
+        }),
+      };
+      const result = await api("/api/invoices", { method: "POST", body });
+      state.lines = [];
+      state.pendingOrderId = null;
+      state.preloadShopId = null;
+      main.innerHTML = `${pageHead("Invoice posted")}<div class="panel"><div class="profile-header"><div class="avatar">✓</div><div><h2>${esc(result.invoice.invoiceNo)}</h2><p class="subtle">${esc(result.invoice.shop.name)} · ${money(result.invoice.netAmount)}</p></div></div><div class="actions" style="margin-top:20px"><a class="btn" href="/api/invoices/${encodeURIComponent(result.invoice.id)}/pdf" target="_blank" rel="noopener">Print / PDF</a><button class="btn secondary" data-next="bill">Create another bill</button><button class="btn secondary" data-goto="returns">Go to Returns</button></div></div>`;
       main.querySelector("[data-next]").onclick = () => navigate("bill");
-    } catch (e) { toast(e.message, true); }
+    } catch (e) {
+      toast(e.message, true);
+      submitBtn.disabled = false;
+    }
   };
 }
 async function showScan(main) {
