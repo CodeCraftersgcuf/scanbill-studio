@@ -2112,6 +2112,119 @@ td .actions {
   display: grid;
   gap: 6px;
 }
+.return-pick-list {
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+.return-pick-list table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.return-pick-list thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--mint-soft);
+  font-size: 10.5px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.return-pick-list tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.return-pick-list tbody tr:last-child td {
+  border-bottom: none;
+}
+.return-pick-list tbody tr.is-returning {
+  background: rgba(185, 56, 46, 0.06);
+}
+.ret-prod-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+}
+.return-pick-list input[type="number"] {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.return-pick-list input[type="number"]:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.14);
+}
+.return-pick-list input[type="number"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.pick-shop-toggle {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.pick-shop-toggle summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--mint-soft);
+  user-select: none;
+}
+.pick-shop-toggle summary::-webkit-details-marker {
+  display: none;
+}
+.pick-shop-toggle summary::after {
+  content: "▸";
+  font-size: 12px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.pick-shop-toggle[open] summary::after {
+  transform: rotate(90deg);
+}
+.pick-shop-toggle[open] summary {
+  border-bottom: 1px solid var(--line);
+}
+.pick-shop-body {
+  padding: 12px 14px;
+}
+.pick-shop-list {
+  max-height: 170px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.pick-shop-list table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.pick-shop-list th,
+.pick-shop-list td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.pick-shop-list tr:last-child td {
+  border-bottom: none;
+}
 .status.picklist {
   background: #e6effd;
   color: #1d4ed8;

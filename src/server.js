@@ -1154,13 +1154,27 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
   }
 
   const importIds = [...pickGroups.keys()];
-  const imports = importIds.length
-    ? await prisma.documentImport.findMany({
-        where: { id: { in: importIds } },
-        select: { id: true, originalName: true, parsedData: true, createdAt: true },
-      })
-    : [];
+  const [imports, allProducts] = await Promise.all([
+    importIds.length
+      ? prisma.documentImport.findMany({
+          where: { id: { in: importIds } },
+          select: { id: true, originalName: true, parsedData: true, createdAt: true },
+        })
+      : Promise.resolve([]),
+    prisma.product.findMany({
+      include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+      orderBy: [{ active: "desc" }, { name: "asc" }],
+    }),
+  ]);
   const importMap = new Map(imports.map((imp) => [imp.id, imp]));
+  const productBySku = new Map();
+  const productByName = new Map();
+  for (const prod of allProducts) {
+    const skuKey = String(prod.sku || "").trim().toUpperCase();
+    const nameKey = String(prod.name || "").trim().toLowerCase();
+    if (skuKey && !productBySku.has(skuKey)) productBySku.set(skuKey, prod);
+    if (nameKey && !productByName.has(nameKey)) productByName.set(nameKey, prod);
+  }
 
   const entries = [];
   let totalBilled = new Prisma.Decimal(0);
@@ -1183,15 +1197,27 @@ app.get("/api/returns/daily", requireAuth, asyncRoute(async (req, res) => {
     const firstDsr = group.find((inv) => inv.dsr)?.dsr || (parsed.dsrName ? { id: parsed.dsrId || null, name: parsed.dsrName } : null);
     const pickItems = Array.isArray(parsed.items)
       ? parsed.items.map((it) => {
-          const qty = Math.max(0, Number(it.pieces || 0)) + Math.max(0, Number(it.cartons || 0));
+          const productCode = String(it.productCode || "").trim();
+          const productName = String(it.productName || "").trim();
+          const matched = productBySku.get(productCode.toUpperCase()) || productByName.get(productName.toLowerCase()) || null;
+          const piecesPerCarton = Number(matched?.piecesPerCarton || 1);
+          const cartons = Math.max(0, Number(it.cartons || 0));
+          const pieces = Math.max(0, Number(it.pieces || 0));
+          const totalPieces = cartons * piecesPerCarton + pieces;
           const gross = Number(it.grossAmount || 0);
+          const savedNetRate = Number(it.netRate || 0);
+          const rateBookNet = Number(matched?.rates?.[0]?.pieceRate || 0);
+          const fallbackRate = totalPieces > 0 && gross > 0 ? gross / totalPieces : 0;
+          const unitRate = savedNetRate > 0 ? savedNetRate : (rateBookNet > 0 ? rateBookNet : fallbackRate);
           return {
-            productCode: String(it.productCode || "").trim(),
-            productName: String(it.productName || "").trim(),
-            cartons: Number(it.cartons || 0),
-            pieces: Number(it.pieces || 0),
-            grossAmount: gross.toFixed(2),
-            unitRate: qty > 0 && gross > 0 ? Number((gross / qty).toFixed(4)) : 0,
+            productId: matched?.id || null,
+            productCode,
+            productName,
+            cartons,
+            pieces,
+            piecesPerCarton,
+            totalPieces,
+            unitRate: Number(unitRate.toFixed(4)),
           };
         })
       : [];

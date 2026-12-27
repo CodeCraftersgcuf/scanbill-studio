@@ -1571,31 +1571,31 @@ async function showReturns(main) {
     const entry = findEntry(button.dataset.billReturn);
     if (!entry) return;
     const isPick = entry.entryType === "picklist";
-    const bySku = new Map(products.map((p) => [String(p.sku || "").trim(), p]));
-    const featuredIds = new Set();
-    const featured = [];
-    if (isPick) {
-      for (const it of entry.pickItems || []) {
-        const prod = bySku.get(it.productCode);
-        if (prod && !featuredIds.has(prod.id)) {
-          featuredIds.add(prod.id);
-          const rate = it.unitRate > 0 ? it.unitRate : Number(prod.rates[0]?.pieceRate || 0);
-          featured.push({ id: prod.id, label: `★ ${it.productName} (${it.cartons}CS ${it.pieces}PC)`, rate });
-        }
-      }
-    } else {
-      for (const it of entry.items || []) {
-        if (!featuredIds.has(it.productId)) {
-          featuredIds.add(it.productId);
-          featured.push({ id: it.productId, label: `★ ${it.brandName} · ${it.productName} (Billed ${it.quantity})`, rate: Number(it.unitRate || 0) });
-        }
-      }
-    }
-    const orderedProducts = [
-      ...featured,
-      ...products.filter((p) => !featuredIds.has(p.id)).map((p) => ({ id: p.id, label: `${p.brand.name} · ${p.name}`, rate: Number(p.rates[0]?.pieceRate || 0) })),
-    ];
-    const prodOpts = `<option value="">Select item…</option>${orderedProducts.map((p) => `<option value="${esc(p.id)}" data-rate="${esc(p.rate)}">${esc(p.label)}</option>`).join("")}`;
+    const bySku = new Map(products.map((p) => [String(p.sku || "").trim().toUpperCase(), p]));
+    const sourceItems = isPick
+      ? (entry.pickItems || []).map((it) => {
+          const prod = bySku.get(String(it.productCode || "").trim().toUpperCase());
+          const rate = Number(it.unitRate || 0) > 0 ? Number(it.unitRate) : Number(prod?.rates?.[0]?.pieceRate || 0);
+          const totalPieces = Number(it.totalPieces ?? (Number(it.cartons || 0) * Number(prod?.piecesPerCarton || 1) + Number(it.pieces || 0)));
+          return {
+            productId: it.productId || prod?.id || "",
+            productCode: it.productCode || "",
+            label: it.productName || prod?.name || "Item",
+            meta: `${it.productCode ? `${it.productCode} · ` : ""}${it.cartons || 0}CS ${it.pieces || 0}PC (${totalPieces} pcs)`,
+            totalPieces,
+            rate,
+          };
+        })
+      : (entry.items || []).map((it) => ({
+          productId: it.productId || "",
+          productCode: "",
+          label: `${it.brandName ? `${it.brandName} · ` : ""}${it.productName}`,
+          meta: `Billed ${it.quantity} pcs`,
+          totalPieces: Number(it.quantity || 0),
+          rate: Number(it.unitRate || 0),
+        }));
+    const useDirectTable = sourceItems.length > 0;
+    const prodOpts = `<option value="">Select item…</option>${products.map((p) => `<option value="${esc(p.id)}" data-rate="${esc(Number(p.rates?.[0]?.pieceRate || 0))}">${esc(`${p.brand.name} · ${p.name}`)}</option>`).join("")}`;
     const lineHtml = () => `<div class="return-line-row">
       <select data-ret-field="productId" aria-label="Return item">${prodOpts}</select>
       <input type="number" min="1" step="1" value="1" data-ret-field="quantity" aria-label="Qty">
@@ -1603,12 +1603,64 @@ async function showReturns(main) {
       <input type="number" min="0" step="0.01" value="0" data-ret-field="amount" aria-label="Amount">
       <button type="button" class="btn danger small" data-ret-remove title="Remove">×</button>
     </div>`;
-    const shopPicker = isPick && (entry.shops || []).length > 0
-      ? `<div class="field"><label for="ret-shop-id">Apply return to shop</label><select id="ret-shop-id" name="shopId">${entry.shops.map((sh) => `<option value="${esc(sh.shopId)}">${esc(sh.shopName)} (${esc(sh.invoiceNo)})</option>`).join("")}</select></div>`
+    const directTableHtml = `<div class="return-pick-list">
+      <table>
+        <thead>
+          <tr>
+            <th>Product</th>
+            <th class="num" style="width:105px">Net PC (Rs)</th>
+            <th class="num" style="width:96px">Return Qty</th>
+            <th class="num" style="width:118px">Return Amt (Rs)</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sourceItems.map((it) => {
+            const missingId = !it.productId;
+            return `<tr class="ret-item-row" data-product-id="${esc(it.productId)}">
+              <td>
+                <div class="ret-prod-name">${esc(it.label)}</div>
+                <div class="muted" style="font-size:11px">${esc(it.meta)}${missingId ? ' · <span style="color:var(--red)">SKU not in Rate Book</span>' : ""}</div>
+              </td>
+              <td class="num"><input type="number" min="0" step="0.01" value="${esc(it.rate.toFixed(2))}" data-ret-field="rate" aria-label="Net PC rate" ${missingId ? "disabled" : ""}></td>
+              <td class="num"><input type="number" min="0" ${it.totalPieces > 0 ? `max="${it.totalPieces}"` : ""} step="1" value="0" data-ret-field="quantity" aria-label="Return quantity" ${missingId ? "disabled" : ""}></td>
+              <td class="num"><input type="number" min="0" step="0.01" value="0.00" data-ret-field="amount" aria-label="Return amount" ${missingId ? "disabled" : ""}></td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>`;
+    const shopSection = isPick && (entry.shops || []).length > 0
+      ? `<details class="pick-shop-toggle">
+          <summary>Show shops (${entry.shopCount}) · Optional shop override</summary>
+          <div class="pick-shop-body">
+            <div class="field" style="margin-bottom:10px">
+              <label for="ret-shop-id">Apply return to shop</label>
+              <select id="ret-shop-id" name="shopId">${entry.shops.map((sh) => `<option value="${esc(sh.shopId)}">${esc(sh.shopName)} (${esc(sh.invoiceNo)})</option>`).join("")}</select>
+            </div>
+            <div class="pick-shop-list">
+              <table>
+                <thead><tr><th>Invoice</th><th>Shop</th><th class="num">Billed</th></tr></thead>
+                <tbody>${entry.shops.map((sh) => `<tr><td class="mono">${esc(sh.invoiceNo)}</td><td>${esc(sh.shopName)}</td><td class="num">${money(sh.netAmount)}</td></tr>`).join("")}</tbody>
+              </table>
+            </div>
+          </div>
+        </details>`
       : "";
     const originalNet = Number(entry.originalNet || 0);
     const prevReturned = Number(entry.returnedAmount || 0);
     const prevPaid = Number(entry.receivedAmount || 0);
+    const itemsBlockHtml = useDirectTable
+      ? `<div class="panel-head" style="margin-bottom:8px">
+          <h2 style="font-size:14px">${isPick ? `Pick list products (${sourceItems.length})` : `Bill products (${sourceItems.length})`}</h2>
+          <span class="subtle" style="font-size:12px">Set Return Qty to deduct using Net PC rate</span>
+        </div>
+        ${directTableHtml}`
+      : `<div class="panel-head" style="margin-bottom:8px">
+          <h2 style="font-size:14px">Returned items (optional)</h2>
+          <button type="button" class="btn secondary small" id="add-ret-line">+ Add return item</button>
+        </div>
+        <div class="return-lines-head"><span>Product</span><span style="text-align:right">Qty</span><span style="text-align:right">Rate (Rs)</span><span style="text-align:right">Amount (Rs)</span><span></span></div>
+        <div id="ret-lines">${lineHtml()}</div>`;
     const body = openModal(`Edit & Confirm · ${entry.reference}`, `
       <div class="return-bill-meta">
         <div><span>${isPick ? "Pick list" : "Shop"}</span><strong>${esc(isPick ? `${entry.shopCount} shops` : entry.shopName)}</strong></div>
@@ -1617,15 +1669,10 @@ async function showReturns(main) {
         <div><span>Original Net</span><strong class="mono">${money(originalNet)}</strong></div>
       </div>
       <form id="bill-confirm-form">
-        <div class="panel-head" style="margin-bottom:8px">
-          <h2 style="font-size:14px">Returned items (optional)</h2>
-          <button type="button" class="btn secondary small" id="add-ret-line">+ Add return item</button>
-        </div>
-        <div class="return-lines-head"><span>Product</span><span style="text-align:right">Qty</span><span style="text-align:right">Rate (Rs)</span><span style="text-align:right">Amount (Rs)</span><span></span></div>
-        <div id="ret-lines">${lineHtml()}</div>
-        <div class="form-grid">
-          ${shopPicker}
-          ${input("Reason", "reason", "text", isPick ? "Pick list return" : "Returned / unsold goods", 'maxlength="500"')}
+        ${itemsBlockHtml}
+        ${shopSection}
+        <div class="form-grid" style="margin-top:12px">
+          <div class="span-2">${input("Reason", "reason", "text", isPick ? "Pick list return" : "Returned / unsold goods", 'maxlength="500"')}</div>
           ${input("Amount received now (Rs)", "receivedAmount", "number", "0", 'min="0" step="0.01"')}
           ${select("Payment method", "paymentMethod", payMethodOptions, false)}
         </div>
@@ -1644,12 +1691,16 @@ async function showReturns(main) {
       </form>
     `, { wide: true });
     body.querySelector("[data-close-modal]").onclick = closeModal;
-    const linesWrap = body.querySelector("#ret-lines");
     const recInput = body.querySelector('[name="receivedAmount"]');
+    const getRowEls = () => useDirectTable
+      ? [...body.querySelectorAll(".ret-item-row")]
+      : [...body.querySelectorAll(".return-line-row")];
     const recalc = () => {
       let newRet = 0;
-      linesWrap.querySelectorAll(".return-line-row").forEach((row) => {
-        const amt = Number(row.querySelector('[data-ret-field="amount"]').value || 0);
+      getRowEls().forEach((row) => {
+        const qty = Number(row.querySelector('[data-ret-field="quantity"]')?.value || 0);
+        const amt = Number(row.querySelector('[data-ret-field="amount"]')?.value || 0);
+        if (useDirectTable) row.classList.toggle("is-returning", qty > 0 || amt > 0);
         if (amt > 0) newRet += amt;
       });
       const finalNet = Math.max(0, originalNet - prevReturned - newRet);
@@ -1669,13 +1720,15 @@ async function showReturns(main) {
       const qtyEl = row.querySelector('[data-ret-field="quantity"]');
       const rateEl = row.querySelector('[data-ret-field="rate"]');
       const amtEl = row.querySelector('[data-ret-field="amount"]');
-      prodSel.onchange = () => {
-        const opt = prodSel.options[prodSel.selectedIndex];
-        const r = Number(opt?.dataset.rate || 0);
-        rateEl.value = r > 0 ? r.toFixed(2) : "0";
-        amtEl.value = (Number(qtyEl.value || 0) * r).toFixed(2);
-        recalc();
-      };
+      if (prodSel) {
+        prodSel.onchange = () => {
+          const opt = prodSel.options[prodSel.selectedIndex];
+          const r = Number(opt?.dataset.rate || 0);
+          rateEl.value = r > 0 ? r.toFixed(2) : "0";
+          amtEl.value = (Number(qtyEl.value || 0) * r).toFixed(2);
+          recalc();
+        };
+      }
       const syncAmt = () => {
         amtEl.value = (Math.max(0, Number(qtyEl.value || 0)) * Math.max(0, Number(rateEl.value || 0))).toFixed(2);
         recalc();
@@ -1683,13 +1736,18 @@ async function showReturns(main) {
       qtyEl.oninput = syncAmt;
       rateEl.oninput = syncAmt;
       amtEl.oninput = recalc;
-      row.querySelector("[data-ret-remove]").onclick = () => { row.remove(); recalc(); };
+      const removeBtn = row.querySelector("[data-ret-remove]");
+      if (removeBtn) removeBtn.onclick = () => { row.remove(); recalc(); };
     };
-    linesWrap.querySelectorAll(".return-line-row").forEach(bindRow);
-    body.querySelector("#add-ret-line").onclick = () => {
-      linesWrap.insertAdjacentHTML("beforeend", lineHtml());
-      bindRow(linesWrap.lastElementChild);
-    };
+    getRowEls().forEach(bindRow);
+    const addLineBtn = body.querySelector("#add-ret-line");
+    if (addLineBtn) {
+      const linesWrap = body.querySelector("#ret-lines");
+      addLineBtn.onclick = () => {
+        linesWrap.insertAdjacentHTML("beforeend", lineHtml());
+        bindRow(linesWrap.lastElementChild);
+      };
+    }
     recInput.oninput = recalc;
     recalc();
     body.querySelector("#bill-confirm-form").onsubmit = async (event) => {
@@ -1698,8 +1756,8 @@ async function showReturns(main) {
       submitBtn.disabled = true;
       const targetShopId = body.querySelector("#ret-shop-id")?.value || undefined;
       const items = [];
-      for (const row of linesWrap.querySelectorAll(".return-line-row")) {
-        const productId = row.querySelector('[data-ret-field="productId"]').value;
+      for (const row of getRowEls()) {
+        const productId = useDirectTable ? row.dataset.productId : row.querySelector('[data-ret-field="productId"]').value;
         const quantity = Number(row.querySelector('[data-ret-field="quantity"]').value || 0);
         const amount = row.querySelector('[data-ret-field="amount"]').value;
         if (productId && Number(amount) > 0 && quantity > 0) {
