@@ -2120,6 +2120,353 @@ async function reportData(req) {
   const invoices = await prisma.invoice.findMany({ where, include: { shop: { select: { name: true } }, dsr: { select: { name: true } }, orderBooker: { select: { name: true } }, items: { include: { product: { include: { brand: true } } } } }, orderBy: { postedAt: "desc" } });
   return { from, to, invoices };
 }
+async function buildReportOverview(req) {
+  const fromRaw = req.query.from || req.query.date;
+  const toRaw = req.query.to || req.query.date;
+  const rangeReq = { query: { ...req.query, ...(fromRaw ? { from: fromRaw } : {}), ...(toRaw ? { to: toRaw } : {}) } };
+  const { from, to } = await dashboardRange(rangeReq);
+  const accessible = (await prisma.shop.findMany({ where: accessibleShopWhere(req.session.user), select: { id: true } })).map((s) => s.id);
+  const selectedShop = req.query.shopId ? String(req.query.shopId) : null;
+  if (selectedShop && !accessible.includes(selectedShop)) throw httpError(404, "Shop not found");
+  const dsrFilter = req.query.dsrId ? String(req.query.dsrId) : null;
+  const brandFilter = req.query.brand ? String(req.query.brand).trim().toLowerCase() : null;
+  const where = {
+    shopId: selectedShop ? { in: [selectedShop] } : { in: accessible },
+    postedAt: { gte: from, lte: to },
+    ...(dsrFilter ? { dsrId: dsrFilter } : {}),
+    ...(req.query.orderBookerId ? { orderBookerId: String(req.query.orderBookerId) } : {}),
+  };
+  const invoices = await prisma.invoice.findMany({
+    where,
+    include: {
+      shop: { select: { name: true } },
+      dsr: { select: { id: true, name: true } },
+      orderBooker: { select: { name: true } },
+      items: { include: { product: { include: { brand: true } } } },
+      returns: {
+        where: { status: "approved" },
+        include: { items: { include: { product: { include: { brand: true } } } } },
+      },
+    },
+    orderBy: { postedAt: "desc" },
+  });
+  const invoiceIds = invoices.map((i) => i.id);
+  const clearedPayments = invoiceIds.length
+    ? await prisma.payment.groupBy({
+        by: ["invoiceId"],
+        where: { invoiceId: { in: invoiceIds }, status: "cleared" },
+        _sum: { amount: true },
+      })
+    : [];
+  const paidByInvoice = new Map(clearedPayments.map((r) => [r.invoiceId, new Prisma.Decimal(r._sum.amount || 0)]));
+
+  const pickGroups = new Map();
+  const manualInvoices = [];
+  for (const inv of invoices) {
+    const match = String(inv.idempotencyKey || "").match(/^picklist:([^:]+):/);
+    if (match) {
+      const importId = match[1];
+      if (!pickGroups.has(importId)) pickGroups.set(importId, []);
+      pickGroups.get(importId).push(inv);
+    } else {
+      manualInvoices.push(inv);
+    }
+  }
+  const importIds = [...pickGroups.keys()];
+  const [directImports, allProducts] = await Promise.all([
+    importIds.length
+      ? prisma.documentImport.findMany({ where: { id: { in: importIds } }, select: { id: true, originalName: true, parsedData: true, createdAt: true } })
+      : Promise.resolve([]),
+    prisma.product.findMany({
+      include: { brand: true, rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+      orderBy: [{ active: "desc" }, { name: "asc" }],
+    }),
+  ]);
+  const importMap = new Map(directImports.map((imp) => [imp.id, imp]));
+  const hasMissing = importIds.some((id) => !importMap.has(id));
+  const recentImports = hasMissing
+    ? await prisma.documentImport.findMany({ select: { id: true, originalName: true, parsedData: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 100 })
+    : [];
+  const productBySku = new Map();
+  const productByName = new Map();
+  for (const prod of allProducts) {
+    const skuKey = String(prod.sku || "").trim().toUpperCase();
+    const nameKey = String(prod.name || "").trim().toLowerCase();
+    if (skuKey && !productBySku.has(skuKey)) productBySku.set(skuKey, prod);
+    if (nameKey && !productByName.has(nameKey)) productByName.set(nameKey, prod);
+  }
+
+  let totalBilled = new Prisma.Decimal(0);
+  let totalReturned = new Prisma.Decimal(0);
+  let totalReceived = new Prisma.Decimal(0);
+  const dsrMap = new Map();
+  const dateMap = new Map();
+  const skuMap = new Map();
+  const invoiceRows = [];
+
+  const getDsrBucket = (dsr) => {
+    const key = dsr?.id || "__unassigned__";
+    if (!dsrMap.has(key)) {
+      dsrMap.set(key, {
+        dsrId: dsr?.id || null,
+        dsrName: dsr?.name || "Manual / Unassigned",
+        pickSet: new Set(),
+        invoiceCount: 0,
+        billed: new Prisma.Decimal(0),
+        returned: new Prisma.Decimal(0),
+        received: new Prisma.Decimal(0),
+      });
+    }
+    return dsrMap.get(key);
+  };
+  const getDateBucket = (dateKey) => {
+    if (!dateMap.has(dateKey)) {
+      dateMap.set(dateKey, {
+        date: dateKey,
+        pickSet: new Set(),
+        invoiceCount: 0,
+        billed: new Prisma.Decimal(0),
+        returned: new Prisma.Decimal(0),
+        received: new Prisma.Decimal(0),
+      });
+    }
+    return dateMap.get(dateKey);
+  };
+  const getSkuBucket = ({ sku, brand, productName, netRate }) => {
+    const key = String(sku || productName || "UNKNOWN").trim().toUpperCase();
+    if (!skuMap.has(key)) {
+      skuMap.set(key, {
+        sku: String(sku || "—"),
+        brand: String(brand || "—"),
+        productName: String(productName || "Unknown"),
+        cartons: 0,
+        pieces: 0,
+        dispatchedQty: 0,
+        returnedQty: 0,
+        netRate: Number(netRate || 0),
+        billedAmount: new Prisma.Decimal(0),
+        returnedAmount: new Prisma.Decimal(0),
+      });
+    }
+    const bucket = skuMap.get(key);
+    if (!bucket.netRate && Number(netRate || 0) > 0) bucket.netRate = Number(netRate);
+    return bucket;
+  };
+
+  for (const inv of invoices) {
+    const pickMatch = String(inv.idempotencyKey || "").match(/^picklist:([^:]+):/);
+    const pickId = pickMatch ? pickMatch[1] : null;
+    const invRet = inv.returns.reduce((acc, r) => acc.plus(r.totalAmount), new Prisma.Decimal(0));
+    const invRec = paidByInvoice.get(inv.id) || new Prisma.Decimal(0);
+    const invNet = Prisma.Decimal.max(0, inv.netAmount.minus(invRet));
+    const invPend = Prisma.Decimal.max(0, invNet.minus(invRec));
+    const dateKey = pakistanDateString(inv.postedAt);
+
+    totalBilled = totalBilled.plus(inv.netAmount);
+    totalReturned = totalReturned.plus(invRet);
+    totalReceived = totalReceived.plus(invRec);
+
+    const dsrBucket = getDsrBucket(inv.dsr);
+    dsrBucket.invoiceCount += 1;
+    if (pickId) dsrBucket.pickSet.add(pickId);
+    dsrBucket.billed = dsrBucket.billed.plus(inv.netAmount);
+    dsrBucket.returned = dsrBucket.returned.plus(invRet);
+    dsrBucket.received = dsrBucket.received.plus(invRec);
+
+    const dateBucket = getDateBucket(dateKey);
+    dateBucket.invoiceCount += 1;
+    if (pickId) dateBucket.pickSet.add(pickId);
+    dateBucket.billed = dateBucket.billed.plus(inv.netAmount);
+    dateBucket.returned = dateBucket.returned.plus(invRet);
+    dateBucket.received = dateBucket.received.plus(invRec);
+
+    for (const r of inv.returns) {
+      for (const ri of r.items) {
+        const prod = ri.product;
+        const bName = prod?.brand?.name || "—";
+        if (brandFilter && bName.toLowerCase() !== brandFilter) continue;
+        const rate = Number(prod?.rates?.[0]?.pieceRate || 0);
+        const bucket = getSkuBucket({ sku: prod?.sku, brand: bName, productName: prod?.name, netRate: rate });
+        bucket.returnedQty += Number(ri.quantity || 0);
+        bucket.returnedAmount = bucket.returnedAmount.plus(ri.amount || 0);
+      }
+    }
+
+    invoiceRows.push({
+      invoiceNo: inv.invoiceNo,
+      postedAt: inv.postedAt,
+      date: dateKey,
+      shop: inv.shop.name,
+      dsr: inv.dsr?.name || "—",
+      source: pickId ? "Pick list" : "Manual",
+      billed: inv.netAmount.toFixed(2),
+      returned: invRet.toFixed(2),
+      netSale: invNet.toFixed(2),
+      received: invRec.toFixed(2),
+      pending: invPend.toFixed(2),
+    });
+  }
+
+  for (const inv of manualInvoices) {
+    for (const it of inv.items) {
+      const prod = it.product;
+      const bName = prod?.brand?.name || "—";
+      if (brandFilter && bName.toLowerCase() !== brandFilter) continue;
+      const bucket = getSkuBucket({ sku: prod?.sku, brand: bName, productName: prod?.name, netRate: Number(it.unitRate || 0) });
+      const lineNet = Prisma.Decimal.max(0, new Prisma.Decimal(it.grossAmount).minus(it.discountAmount || 0));
+      bucket.cartons += Number(it.cartons || 0);
+      bucket.pieces += Number(it.pieces || 0) + Number(it.freePieces || 0);
+      bucket.dispatchedQty += Number(it.quantity || 0) + Number(it.freePieces || 0);
+      bucket.billedAmount = bucket.billedAmount.plus(lineNet);
+    }
+  }
+
+  if (!selectedShop) {
+    for (const [importId, group] of pickGroups.entries()) {
+      const imp = findMatchingPickImport(importId, group, importMap, recentImports);
+      const parsed = imp?.parsedData && typeof imp.parsedData === "object" ? imp.parsedData : {};
+      const items = Array.isArray(parsed.items) ? parsed.items : [];
+      for (const it of items) {
+        const productCode = String(it.productCode || "").trim();
+        const productName = String(it.productName || "").trim();
+        const matched = productBySku.get(productCode.toUpperCase()) || productByName.get(productName.toLowerCase()) || null;
+        const bName = matched?.brand?.name || inferBrandName(productName);
+        if (brandFilter && bName.toLowerCase() !== brandFilter) continue;
+        const pcsPerCs = Number(matched?.piecesPerCarton || 1);
+        const cs = Math.max(0, Number(it.cartons || 0));
+        const pc = Math.max(0, Number(it.pieces || 0));
+        const qty = cs * pcsPerCs + pc;
+        const savedRate = Number(it.netRate || 0);
+        const rateBookNet = Number(matched?.rates?.[0]?.pieceRate || 0);
+        const netRate = savedRate > 0 ? savedRate : rateBookNet;
+        const lineAmt = new Prisma.Decimal((qty * netRate).toFixed(2));
+        const bucket = getSkuBucket({
+          sku: matched?.sku || productCode || "—",
+          brand: bName,
+          productName: matched?.name || productName,
+          netRate,
+        });
+        bucket.cartons += cs;
+        bucket.pieces += pc;
+        bucket.dispatchedQty += qty;
+        bucket.billedAmount = bucket.billedAmount.plus(lineAmt);
+      }
+    }
+  }
+
+  const finalizeGroup = (g) => {
+    const netSale = Prisma.Decimal.max(0, g.billed.minus(g.returned));
+    const pending = Prisma.Decimal.max(0, netSale.minus(g.received));
+    return {
+      pickListCount: g.pickSet.size,
+      invoiceCount: g.invoiceCount,
+      billed: g.billed.toFixed(2),
+      returned: g.returned.toFixed(2),
+      netSale: netSale.toFixed(2),
+      received: g.received.toFixed(2),
+      pending: pending.toFixed(2),
+      _netNum: Number(netSale),
+    };
+  };
+
+  const byDsr = [...dsrMap.values()]
+    .map((g) => ({ dsrId: g.dsrId, dsrName: g.dsrName, ...finalizeGroup(g) }))
+    .sort((a, b) => b._netNum - a._netNum)
+    .map(({ _netNum, ...row }) => row);
+
+  const byDate = [...dateMap.values()]
+    .map((g) => ({ date: g.date, ...finalizeGroup(g) }))
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map(({ _netNum, ...row }) => row);
+
+  const bySku = [...skuMap.values()]
+    .map((b) => {
+      const netQty = Math.max(0, b.dispatchedQty - b.returnedQty);
+      const netSale = Prisma.Decimal.max(0, b.billedAmount.minus(b.returnedAmount));
+      return {
+        sku: b.sku,
+        brand: b.brand,
+        productName: b.productName,
+        cartons: b.cartons,
+        pieces: b.pieces,
+        dispatchedQty: b.dispatchedQty,
+        returnedQty: b.returnedQty,
+        netQty,
+        netRate: b.netRate.toFixed(2),
+        billedAmount: b.billedAmount.toFixed(2),
+        returnedAmount: b.returnedAmount.toFixed(2),
+        netSale: netSale.toFixed(2),
+        _netNum: Number(netSale),
+      };
+    })
+    .sort((a, b) => b._netNum - a._netNum)
+    .map(({ _netNum, ...row }) => row);
+
+  const totalNet = Prisma.Decimal.max(0, totalBilled.minus(totalReturned));
+  const totalPending = Prisma.Decimal.max(0, totalNet.minus(totalReceived));
+
+  return {
+    from: pakistanDateString(from),
+    to: pakistanDateString(to),
+    summary: {
+      invoiceCount: invoices.length,
+      pickListCount: pickGroups.size,
+      billed: totalBilled.toFixed(2),
+      returned: totalReturned.toFixed(2),
+      netSale: totalNet.toFixed(2),
+      received: totalReceived.toFixed(2),
+      pending: totalPending.toFixed(2),
+    },
+    byDsr,
+    bySku,
+    byDate,
+    invoices: invoiceRows,
+  };
+}
+
+function formatReportTable(view, overview) {
+  const sumDec = (rows, key) => rows.reduce((t, r) => t.plus(new Prisma.Decimal(r[key] || 0)), new Prisma.Decimal(0)).toFixed(2);
+  const sumInt = (rows, key) => rows.reduce((t, r) => t + Number(r[key] || 0), 0);
+  if (view === "dsr") {
+    return {
+      title: "DSR-wise Sales Report",
+      filename: `scanbill-dsr-report-${overview.from}-to-${overview.to}`,
+      headers: ["DSR", "Pick Lists", "Invoices", "Billed", "Returns", "Net Sale", "Received", "Pending"],
+      rows: overview.byDsr.map((r) => [r.dsrName, r.pickListCount, r.invoiceCount, r.billed, r.returned, r.netSale, r.received, r.pending]),
+      totals: ["Total", sumInt(overview.byDsr, "pickListCount"), sumInt(overview.byDsr, "invoiceCount"), overview.summary.billed, overview.summary.returned, overview.summary.netSale, overview.summary.received, overview.summary.pending],
+    };
+  }
+  if (view === "sku") {
+    return {
+      title: "SKU-wise Sales Report",
+      filename: `scanbill-sku-report-${overview.from}-to-${overview.to}`,
+      headers: ["SKU", "Brand", "Product", "Qty Out", "Returned", "Net Qty", "Net PC", "Billed", "Returns", "Net Sale"],
+      rows: overview.bySku.map((r) => [r.sku, r.brand, r.productName, r.dispatchedQty, r.returnedQty, r.netQty, r.netRate, r.billedAmount, r.returnedAmount, r.netSale]),
+      totals: ["Total", "", `${overview.bySku.length} SKUs`, sumInt(overview.bySku, "dispatchedQty"), sumInt(overview.bySku, "returnedQty"), sumInt(overview.bySku, "netQty"), "", sumDec(overview.bySku, "billedAmount"), sumDec(overview.bySku, "returnedAmount"), sumDec(overview.bySku, "netSale")],
+    };
+  }
+  if (view === "daily") {
+    return {
+      title: "Daily Sales Report",
+      filename: `scanbill-daily-report-${overview.from}-to-${overview.to}`,
+      headers: ["Date", "Pick Lists", "Invoices", "Billed", "Returns", "Net Sale", "Received", "Pending"],
+      rows: overview.byDate.map((r) => [r.date, r.pickListCount, r.invoiceCount, r.billed, r.returned, r.netSale, r.received, r.pending]),
+      totals: ["Total", sumInt(overview.byDate, "pickListCount"), sumInt(overview.byDate, "invoiceCount"), overview.summary.billed, overview.summary.returned, overview.summary.netSale, overview.summary.received, overview.summary.pending],
+    };
+  }
+  return {
+    title: "Invoice Detail Report",
+    filename: `scanbill-invoices-report-${overview.from}-to-${overview.to}`,
+    headers: ["Invoice", "Date", "Shop", "DSR", "Source", "Billed", "Returns", "Net Sale", "Received", "Pending"],
+    rows: overview.invoices.map((r) => [r.invoiceNo, r.date, r.shop, r.dsr, r.source, r.billed, r.returned, r.netSale, r.received, r.pending]),
+    totals: ["Total", "", `${overview.invoices.length} invoices`, "", "", overview.summary.billed, overview.summary.returned, overview.summary.netSale, overview.summary.received, overview.summary.pending],
+  };
+}
+
+app.get("/api/reports/overview", requireAuth, asyncRoute(async (req, res) => {
+  res.json(await buildReportOverview(req));
+}));
+
 app.get("/api/reports/summary", requireAuth, asyncRoute(async (req, res) => {
   const data = await reportData(req);
   const result = data.invoices.reduce((sum, invoice) => ({ gross: sum.gross.plus(invoice.grossAmount), tax: sum.tax.plus(invoice.taxAmount), discounts: sum.discounts.plus(invoice.discountAmount), net: sum.net.plus(invoice.netAmount) }), { gross: new Prisma.Decimal(0), tax: new Prisma.Decimal(0), discounts: new Prisma.Decimal(0), net: new Prisma.Decimal(0) });
@@ -2151,17 +2498,58 @@ app.get("/api/reports/brands/daily", requireAuth, asyncRoute(async (req, res) =>
 }));
 function csvCell(value) { let safe = String(value ?? "").replaceAll("\r", " ").replaceAll("\n", " "); if (/^[=+@]/.test(safe) || (safe.startsWith("-") && !/^-?\d+(\.\d+)?$/.test(safe))) safe = `'${safe}`; return `"${safe.replaceAll('"', '""')}"`; }
 app.get("/api/reports/export.csv", requireAuth, asyncRoute(async (req, res) => {
-  const data = await reportData(req);
-  const lines = [["Invoice", "Date", "Shop", "DSR", "Order Booker", "Gross", "Tax", "Discount", "Net"], ...data.invoices.map((i) => [i.invoiceNo, i.postedAt.toISOString(), i.shop.name, i.dsr?.name || "", i.orderBooker?.name || "", i.grossAmount.toFixed(2), i.taxAmount.toFixed(2), i.discountAmount.toFixed(2), i.netAmount.toFixed(2)])];
-  res.type("text/csv").setHeader("Content-Disposition", "attachment; filename=scanbill-report.csv").send(lines.map((row) => row.map(csvCell).join(",")).join("\r\n"));
+  const view = ["dsr", "sku", "daily", "invoices"].includes(String(req.query.view || "")) ? String(req.query.view) : "invoices";
+  const overview = await buildReportOverview(req);
+  const tableData = formatReportTable(view, overview);
+  const lines = [tableData.headers, ...tableData.rows, tableData.totals];
+  res.type("text/csv").setHeader("Content-Disposition", `attachment; filename=${tableData.filename}.csv`).send(lines.map((row) => row.map(csvCell).join(",")).join("\r\n"));
 }));
 app.get("/api/reports/export.pdf", requireAuth, asyncRoute(async (req, res) => {
-  const data = await reportData(req);
-  res.setHeader("Content-Type", "application/pdf"); res.setHeader("Content-Disposition", "attachment; filename=scanbill-report.pdf");
-  const doc = new PDFDocument({ size: "A4", margin: 36, layout: "landscape" }); doc.pipe(res);
-  doc.fontSize(18).text("ScanBill Studio — Sales report").fontSize(10).text(`${data.from.toLocaleDateString("en-PK")} to ${data.to.toLocaleDateString("en-PK")}`).moveDown();
-  doc.text("Invoice", 36, doc.y, { continued: true }).text("Date", 115, doc.y, { continued: true }).text("Shop", 190, doc.y, { continued: true, width: 150 }).text("Gross", 350, doc.y, { continued: true }).text("Tax", 420, doc.y, { continued: true }).text("Discount", 480, doc.y, { continued: true }).text("Net", 560, doc.y);
-  for (const invoice of data.invoices) { if (doc.y > 520) doc.addPage(); doc.fontSize(9).text(invoice.invoiceNo, 36, doc.y, { continued: true }).text(invoice.postedAt.toLocaleDateString("en-PK"), 115, doc.y, { continued: true }).text(invoice.shop.name.slice(0, 24), 190, doc.y, { continued: true, width: 150 }).text(invoice.grossAmount.toFixed(2), 350, doc.y, { continued: true }).text(invoice.taxAmount.toFixed(2), 420, doc.y, { continued: true }).text(invoice.discountAmount.toFixed(2), 480, doc.y, { continued: true }).text(invoice.netAmount.toFixed(2), 560, doc.y); }
+  const view = ["dsr", "sku", "daily", "invoices"].includes(String(req.query.view || "")) ? String(req.query.view) : "invoices";
+  const overview = await buildReportOverview(req);
+  const tableData = formatReportTable(view, overview);
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename=${tableData.filename}.pdf`);
+  const doc = new PDFDocument({ size: "A4", margin: 36, layout: "landscape" });
+  doc.pipe(res);
+  const left = 36;
+  const pageWidth = doc.page.width - 72;
+  drawScanBillHeader(doc, { badge: view.toUpperCase() + " REPORT", subtitle: `${tableData.title} · ${overview.from} to ${overview.to}`, pageWidth });
+  const cols = tableData.headers.length;
+  const colW = pageWidth / cols;
+  const drawRow = (cells, y, { header = false, total = false } = {}) => {
+    if (header) doc.save().rect(left, y, pageWidth, 20).fill("#eef6f2").restore();
+    if (total) doc.save().rect(left, y, pageWidth, 20).fill("#f4faf7").restore();
+    doc.font(header || total ? "Helvetica-Bold" : "Helvetica").fontSize(header ? 7.8 : 7.6).fillColor(header ? "#35524c" : "#132a27");
+    cells.forEach((cell, i) => {
+      const textVal = String(cell ?? "").slice(0, 26);
+      const isNum = i >= 2 && /^-?\d+(\.\d+)?$/.test(String(cell ?? ""));
+      doc.text(textVal, left + i * colW + 4, y + 6, { width: colW - 8, align: isNum || (header && i >= 3) ? "right" : "left", lineBreak: false });
+    });
+    if (!header && !total) {
+      doc.save().moveTo(left, y + 17).lineTo(left + pageWidth, y + 17).strokeColor("#e8efec").lineWidth(0.5).stroke().restore();
+    }
+  };
+  let y = doc.y;
+  drawRow(tableData.headers, y, { header: true });
+  y += 22;
+  for (const row of tableData.rows) {
+    if (y > 535) {
+      doc.addPage();
+      drawScanBillHeader(doc, { badge: view.toUpperCase() + " REPORT", subtitle: `${tableData.title} (continued)`, pageWidth });
+      y = doc.y;
+      drawRow(tableData.headers, y, { header: true });
+      y += 22;
+    }
+    drawRow(row, y);
+    y += 18;
+  }
+  if (y > 535) {
+    doc.addPage();
+    drawScanBillHeader(doc, { badge: view.toUpperCase() + " REPORT", subtitle: `${tableData.title} (totals)`, pageWidth });
+    y = doc.y;
+  }
+  drawRow(tableData.totals, y + 2, { total: true });
   doc.end();
 }));
 

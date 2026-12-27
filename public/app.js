@@ -1890,26 +1890,185 @@ async function showHistory(main) {
 }
 
 async function showReports(main) {
-  const from = dateInput(new Date(Date.now() - 6 * 86400000)); const to = dateInput();
-  const [shopsData, productsData, usersData] = await Promise.all([api("/api/shops"), api("/api/products"), isManager() ? api("/api/users") : Promise.resolve({ users: [] })]);
+  const today = dateInput();
+  const weekAgo = shiftDateStr(today, -6);
+  const monthStart = `${today.slice(0, 8)}01`;
+  const [shopsData, productsData, dsrsData] = await Promise.all([
+    api("/api/shops"),
+    api("/api/products"),
+    api("/api/import-dsrs"),
+  ]);
   const shops = `<option value="">All shops</option>${shopsData.shops.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join("")}`;
   const brands = [...new Set(productsData.products.map((p) => p.brand.name))].sort();
   const brandOptions = `<option value="">All brands</option>${brands.map((brand) => `<option value="${esc(brand)}">${esc(brand)}</option>`).join("")}`;
-  const staff = usersData.users;
-  const dsrs = `<option value="">All DSRs</option>${staff.filter((u) => u.role === "dsr").map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
-  const bookers = `<option value="">All bookers</option>${staff.filter((u) => u.role === "order_booker").map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
-  const people = isManager() ? `${select("DSR", "report-dsr", dsrs)}${select("Booker", "report-booker", bookers)}` : "";
-  main.innerHTML = `${pageHead("Reports")}<div class="panel"><div class="report-filters">${input("From", "report-from", "date", from)}${input("To", "report-to", "date", to)}${select("Shop", "report-shop", shops)}${people}<button class="btn" id="load-report">Sales report</button><button class="btn secondary" id="export-csv">CSV</button><button class="btn secondary" id="export-pdf">PDF</button></div><hr class="divider"><div class="report-filters">${input("Brand date", "brand-date", "date", to)}${input("Pack size", "piece-size", "number", "25", 'min="1" style="width:90px"')}${select("Brand", "report-brand", brandOptions)}<button class="btn secondary" id="load-brands">Daily brand report</button></div></div><div id="report-output" style="margin-top:16px"></div>`;
-  const filters = () => {
-    const query = new URLSearchParams({ from: document.getElementById("report-from").value, to: document.getElementById("report-to").value });
-    const shop = document.getElementById("report-shop").value; const dsr = document.getElementById("report-dsr")?.value; const booker = document.getElementById("report-booker")?.value;
-    if (shop) query.set("shopId", shop); if (dsr) query.set("dsrId", dsr); if (booker) query.set("orderBookerId", booker);
+  const dsrOptions = `<option value="">All DSRs</option>${(dsrsData.dsrs || []).map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join("")}`;
+  let activeView = state.reportView || "dsr";
+  let currentData = null;
+
+  main.innerHTML = `${pageHead("Reports", "DSR-wise, SKU-wise, daily, and invoice sales", `<div class="actions"><button type="button" class="btn secondary small" id="export-csv">Export CSV</button><button type="button" class="btn small" id="export-pdf">Print PDF</button></div>`)}
+    <div class="panel" style="margin-bottom:16px">
+      <div class="report-presets">
+        <button type="button" class="preset-btn" data-preset="today">Today</button>
+        <button type="button" class="preset-btn" data-preset="yesterday">Yesterday</button>
+        <button type="button" class="preset-btn active" data-preset="week">Last 7 days</button>
+        <button type="button" class="preset-btn" data-preset="month">This month</button>
+      </div>
+      <div class="report-filters" style="margin-top:10px">
+        ${input("From", "report-from", "date", weekAgo)}
+        ${input("To", "report-to", "date", today)}
+        ${select("DSR", "report-dsr", dsrOptions)}
+        ${select("Brand", "report-brand", brandOptions)}
+        ${select("Shop", "report-shop", shops)}
+        <button type="button" class="btn" id="load-report">Apply</button>
+      </div>
+    </div>
+    <div id="report-kpis" class="grid kpi-grid report-kpi-grid"></div>
+    <div class="report-tabs" role="tablist" aria-label="Report view">
+      <button type="button" class="report-tab" data-view="dsr">DSR-wise</button>
+      <button type="button" class="report-tab" data-view="sku">SKU-wise</button>
+      <button type="button" class="report-tab" data-view="daily">Daily</button>
+      <button type="button" class="report-tab" data-view="invoices">Invoices</button>
+    </div>
+    <div id="report-output"></div>`;
+
+  const buildQuery = (withView = false) => {
+    const query = new URLSearchParams({
+      from: document.getElementById("report-from").value,
+      to: document.getElementById("report-to").value,
+    });
+    const dsr = document.getElementById("report-dsr").value;
+    const brand = document.getElementById("report-brand").value;
+    const shop = document.getElementById("report-shop").value;
+    if (dsr) query.set("dsrId", dsr);
+    if (brand) query.set("brand", brand);
+    if (shop) query.set("shopId", shop);
+    if (withView) query.set("view", activeView);
     return query;
   };
-  document.getElementById("load-report").onclick = async () => { try { const report = await api(`/api/reports/summary?${filters()}`); document.getElementById("report-output").innerHTML = panel("Sales summary", `<div class="pill-row" style="margin-bottom:12px"><span class="pill">${report.invoiceCount} invoices</span><span class="pill">Gross ${money(report.gross)}</span><span class="pill">Tax ${money(report.tax)}</span><span class="pill">Discounts ${money(report.discounts)}</span><span class="pill">Net ${money(report.net)}</span></div>${table(["Invoice", "Shop", "DSR", "Booker", "Date", "Gross", "Tax", "Discount", "Net"], report.invoices.map((i) => `<tr><td class="mono">${esc(i.invoiceNo)}</td><td>${esc(i.shop)}</td><td>${esc(i.dsr || "—")}</td><td>${esc(i.orderBooker || "—")}</td><td>${dateText(i.postedAt)}</td><td class="num">${money(i.gross)}</td><td class="num">${money(i.tax)}</td><td class="num">${money(i.discounts)}</td><td class="num">${money(i.net)}</td></tr>`))}`); } catch (e) { toast(e.message, true); } };
-  document.getElementById("load-brands").onclick = async () => { try { const query = filters(); query.set("date", document.getElementById("brand-date").value); query.set("pieceSize", document.getElementById("piece-size").value || "0"); const brand = document.getElementById("report-brand").value; if (brand) query.set("brand", brand); const report = await api(`/api/reports/brands/daily?${query}`); const packSize = Number(report.pieceSize); document.getElementById("report-output").innerHTML = panel(`Daily brands · ${esc(report.date)}`, table(["Brand", "Cartons", "Pieces", "Qty", "Packs", "Gross", "Tax", "Discount", "Net"], report.rows.map((row) => `<tr><td><strong>${esc(row.brand)}</strong></td><td class="num">${row.cartons}</td><td class="num">${row.pieces}</td><td class="num">${row.quantity}</td><td>${Math.floor(row.quantity / packSize)}p · ${row.quantity % packSize}pc</td><td class="num">${money(row.gross)}</td><td class="num">${money(row.tax)}</td><td class="num">${money(row.discounts)}</td><td class="num">${money(row.finalSales)}</td></tr>`))); } catch (e) { toast(e.message, true); } };
-  document.getElementById("export-csv").onclick = () => { window.location.href = `/api/reports/export.csv?${filters()}`; };
-  document.getElementById("export-pdf").onclick = () => { window.location.href = `/api/reports/export.pdf?${filters()}`; };
+
+  const sumNum = (rows, key) => rows.reduce((t, r) => t + Number(r[key] || 0), 0);
+  const sumInt = (rows, key) => rows.reduce((t, r) => t + Number(r[key] || 0), 0);
+
+  const renderView = () => {
+    state.reportView = activeView;
+    main.querySelectorAll(".report-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === activeView));
+    const out = document.getElementById("report-output");
+    if (!currentData) return;
+    const s = currentData.summary;
+    const rangeLabel = currentData.from === currentData.to ? currentData.from : `${currentData.from} to ${currentData.to}`;
+    const wrapWithFoot = (headers, rows, footHtml, empty) => `<div class="scroll-table"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td class="empty" colspan="${headers.length}">${esc(empty)}</td></tr>`}</tbody>${rows.length ? `<tfoot>${footHtml}</tfoot>` : ""}</table></div>`;
+
+    if (activeView === "dsr") {
+      const rows = currentData.byDsr.map((r) => `<tr>
+        <td><strong>${esc(r.dsrName)}</strong></td>
+        <td class="num">${r.pickListCount}</td>
+        <td class="num">${r.invoiceCount}</td>
+        <td class="num">${money(r.billed)}</td>
+        <td class="num">${Number(r.returned) > 0 ? `<span style="color:var(--red)">- ${money(r.returned)}</span>` : "—"}</td>
+        <td class="num"><strong>${money(r.netSale)}</strong></td>
+        <td class="num"><span style="color:var(--green)">${money(r.received)}</span></td>
+        <td class="num"><span style="color:${Number(r.pending) > 0 ? "var(--amber)" : "var(--muted)"}">${money(r.pending)}</span></td>
+      </tr>`);
+      const foot = `<tr><td><strong>Total</strong></td><td class="num"><strong>${sumInt(currentData.byDsr, "pickListCount")}</strong></td><td class="num"><strong>${sumInt(currentData.byDsr, "invoiceCount")}</strong></td><td class="num"><strong>${money(s.billed)}</strong></td><td class="num"><strong>${money(s.returned)}</strong></td><td class="num"><strong>${money(s.netSale)}</strong></td><td class="num"><strong>${money(s.received)}</strong></td><td class="num"><strong>${money(s.pending)}</strong></td></tr>`;
+      out.innerHTML = panel(`DSR-wise Sales · ${rangeLabel}`, wrapWithFoot(["DSR", "Pick Lists", "Invoices", "Billed", "Returns", "Net Sale", "Received", "Pending"], rows, foot, "No sales found for this range."));
+      return;
+    }
+
+    if (activeView === "sku") {
+      const skuRows = currentData.bySku;
+      const rows = skuRows.map((r) => `<tr>
+        <td class="mono">${esc(r.sku)}</td>
+        <td>${esc(r.brand)}</td>
+        <td><strong>${esc(r.productName)}</strong></td>
+        <td class="num">${r.dispatchedQty}</td>
+        <td class="num">${r.returnedQty > 0 ? `<span style="color:var(--red)">${r.returnedQty}</span>` : "—"}</td>
+        <td class="num"><strong>${r.netQty}</strong></td>
+        <td class="num">${money(r.netRate)}</td>
+        <td class="num">${money(r.billedAmount)}</td>
+        <td class="num">${Number(r.returnedAmount) > 0 ? `<span style="color:var(--red)">- ${money(r.returnedAmount)}</span>` : "—"}</td>
+        <td class="num"><strong>${money(r.netSale)}</strong></td>
+      </tr>`);
+      const foot = `<tr><td colspan="3"><strong>Total (${skuRows.length} SKUs)</strong></td><td class="num"><strong>${sumInt(skuRows, "dispatchedQty")}</strong></td><td class="num"><strong>${sumInt(skuRows, "returnedQty")}</strong></td><td class="num"><strong>${sumInt(skuRows, "netQty")}</strong></td><td class="num">—</td><td class="num"><strong>${money(sumNum(skuRows, "billedAmount"))}</strong></td><td class="num"><strong>${money(sumNum(skuRows, "returnedAmount"))}</strong></td><td class="num"><strong>${money(sumNum(skuRows, "netSale"))}</strong></td></tr>`;
+      out.innerHTML = `<div id="rep-sku-wrap">${panel(`SKU-wise Sales · ${rangeLabel}`, `<div class="table-toolbar"><input type="search" id="rep-sku-search" class="search-input" placeholder="Search SKU, brand, product…"></div>${wrapWithFoot(["SKU", "Brand", "Product", "Qty Out", "Returned", "Net Qty", "Net PC", "Billed", "Returns", "Net Sale"], rows, foot, "No SKU activity found for this range. (Note: deleted pick list imports don't have SKU rows.)")}`)}</div>`;
+      bindSearch("rep-sku-search", document.getElementById("rep-sku-wrap"));
+      return;
+    }
+
+    if (activeView === "daily") {
+      const rows = currentData.byDate.map((r) => `<tr>
+        <td class="mono"><strong>${esc(r.date)}</strong></td>
+        <td class="num">${r.pickListCount}</td>
+        <td class="num">${r.invoiceCount}</td>
+        <td class="num">${money(r.billed)}</td>
+        <td class="num">${Number(r.returned) > 0 ? `<span style="color:var(--red)">- ${money(r.returned)}</span>` : "—"}</td>
+        <td class="num"><strong>${money(r.netSale)}</strong></td>
+        <td class="num"><span style="color:var(--green)">${money(r.received)}</span></td>
+        <td class="num"><span style="color:${Number(r.pending) > 0 ? "var(--amber)" : "var(--muted)"}">${money(r.pending)}</span></td>
+      </tr>`);
+      const foot = `<tr><td><strong>Total (${currentData.byDate.length} days)</strong></td><td class="num"><strong>${sumInt(currentData.byDate, "pickListCount")}</strong></td><td class="num"><strong>${sumInt(currentData.byDate, "invoiceCount")}</strong></td><td class="num"><strong>${money(s.billed)}</strong></td><td class="num"><strong>${money(s.returned)}</strong></td><td class="num"><strong>${money(s.netSale)}</strong></td><td class="num"><strong>${money(s.received)}</strong></td><td class="num"><strong>${money(s.pending)}</strong></td></tr>`;
+      out.innerHTML = panel(`Daily Sales · ${rangeLabel}`, wrapWithFoot(["Date", "Pick Lists", "Invoices", "Billed", "Returns", "Net Sale", "Received", "Pending"], rows, foot, "No daily activity found for this range."));
+      return;
+    }
+
+    const invRows = currentData.invoices.map((i) => `<tr>
+      <td class="mono"><strong>${esc(i.invoiceNo)}</strong></td>
+      <td class="mono">${esc(i.date)}</td>
+      <td>${esc(i.shop)}</td>
+      <td>${esc(i.dsr)}</td>
+      <td>${statusBadge(i.source === "Pick list" ? "picklist" : "cleared", i.source)}</td>
+      <td class="num">${money(i.billed)}</td>
+      <td class="num">${Number(i.returned) > 0 ? `<span style="color:var(--red)">- ${money(i.returned)}</span>` : "—"}</td>
+      <td class="num"><strong>${money(i.netSale)}</strong></td>
+      <td class="num"><span style="color:var(--green)">${money(i.received)}</span></td>
+      <td class="num"><span style="color:${Number(i.pending) > 0 ? "var(--amber)" : "var(--muted)"}">${money(i.pending)}</span></td>
+    </tr>`);
+    const invFoot = `<tr><td colspan="5"><strong>Total (${currentData.invoices.length} invoices)</strong></td><td class="num"><strong>${money(s.billed)}</strong></td><td class="num"><strong>${money(s.returned)}</strong></td><td class="num"><strong>${money(s.netSale)}</strong></td><td class="num"><strong>${money(s.received)}</strong></td><td class="num"><strong>${money(s.pending)}</strong></td></tr>`;
+    out.innerHTML = `<div id="rep-inv-wrap">${panel(`Invoices · ${rangeLabel}`, `<div class="table-toolbar"><input type="search" id="rep-inv-search" class="search-input" placeholder="Search invoice, shop, DSR…"></div>${wrapWithFoot(["Invoice", "Date", "Shop", "DSR", "Source", "Billed", "Returns", "Net Sale", "Received", "Pending"], invRows, invFoot, "No invoices found for this range.")}`)}</div>`;
+    bindSearch("rep-inv-search", document.getElementById("rep-inv-wrap"));
+  };
+
+  const loadData = async () => {
+    const out = document.getElementById("report-output");
+    out.innerHTML = `<div class="panel"><p class="subtle">Loading report…</p></div>`;
+    try {
+      currentData = await api(`/api/reports/overview?${buildQuery(false)}`);
+      const s = currentData.summary;
+      document.getElementById("report-kpis").innerHTML = `
+        <div class="kpi"><div class="kpi-label">Billed</div><div class="kpi-value mono">${money(s.billed)}</div><div class="kpi-foot">${s.pickListCount} pick lists · ${s.invoiceCount} invoices</div></div>
+        <div class="kpi"><div class="kpi-label">Returns</div><div class="kpi-value mono" style="color:${Number(s.returned) > 0 ? "var(--red)" : ""}">${money(s.returned)}</div><div class="kpi-foot">Approved returns</div></div>
+        <div class="kpi"><div class="kpi-label">Net Sale</div><div class="kpi-value mono">${money(s.netSale)}</div><div class="kpi-foot">Billed minus returns</div></div>
+        <div class="kpi"><div class="kpi-label">Received</div><div class="kpi-value mono" style="color:var(--green)">${money(s.received)}</div><div class="kpi-foot">Cleared collections</div></div>
+        <div class="kpi"><div class="kpi-label">Pending</div><div class="kpi-value mono" style="color:${Number(s.pending) > 0 ? "var(--amber)" : ""}">${money(s.pending)}</div><div class="kpi-foot">Remaining due</div></div>`;
+      renderView();
+    } catch (e) {
+      out.innerHTML = `<div class="panel"><p class="subtle" style="color:var(--red)">${esc(e.message)}</p></div>`;
+      toast(e.message, true);
+    }
+  };
+
+  main.querySelectorAll(".preset-btn").forEach((btn) => {
+    btn.onclick = () => {
+      main.querySelectorAll(".preset-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      const p = btn.dataset.preset;
+      const fromEl = document.getElementById("report-from");
+      const toEl = document.getElementById("report-to");
+      if (p === "today") { fromEl.value = today; toEl.value = today; }
+      else if (p === "yesterday") { const y = shiftDateStr(today, -1); fromEl.value = y; toEl.value = y; }
+      else if (p === "week") { fromEl.value = weekAgo; toEl.value = today; }
+      else if (p === "month") { fromEl.value = monthStart; toEl.value = today; }
+      loadData();
+    };
+  });
+  main.querySelectorAll(".report-tab").forEach((btn) => {
+    btn.onclick = () => { activeView = btn.dataset.view; renderView(); };
+  });
+  document.getElementById("load-report").onclick = loadData;
+  ["report-dsr", "report-brand", "report-shop", "report-from", "report-to"].forEach((id) => {
+    document.getElementById(id).onchange = loadData;
+  });
+  document.getElementById("export-csv").onclick = () => { window.location.href = `/api/reports/export.csv?${buildQuery(true)}`; };
+  document.getElementById("export-pdf").onclick = () => { window.open(`/api/reports/export.pdf?${buildQuery(true)}`, "_blank", "noopener"); };
+  await loadData();
 }
 
 function auditBadgeClass(action) {

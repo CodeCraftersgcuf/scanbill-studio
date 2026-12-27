@@ -1170,6 +1170,67 @@ td.num {
   flex-wrap: wrap;
   align-items: flex-end;
 }
+.report-presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.preset-btn {
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink-soft);
+  border-radius: 999px;
+  padding: 5px 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: all 0.15s ease;
+}
+.preset-btn:hover {
+  background: var(--mint-soft);
+  color: var(--ink);
+}
+.preset-btn.active {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+.report-kpi-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-bottom: 16px;
+}
+.report-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.report-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+.report-tab:hover {
+  color: var(--ink);
+  background: var(--mint-soft);
+}
+.report-tab.active {
+  background: var(--green);
+  color: #fff;
+}
+@media (max-width: 980px) {
+  .report-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 
 .note-inputs {
   display: grid;
