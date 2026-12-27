@@ -390,7 +390,7 @@ function weightText(value) {
   return Number.isFinite(num) ? `${num.toFixed(2)} kg` : "—";
 }
 function productFormFields(product = null, rate = {}) {
-  return `${input("Brand", "brand", "text", product?.brand?.name || "", "required")}${input("Product name", "name", "text", product?.name || "", "required")}${input("SKU", "sku", "text", product?.sku || "", "required")}${input("Pcs / CS", "piecesPerCarton", "number", product?.piecesPerCarton || "1", 'min="1" required')}${input("Net weight (kg)", "netWeight", "number", product?.netWeight ?? "", 'min="0" step="0.0001" placeholder="Optional"')}${input("Base CS price (Rs)", "baseCartonPrice", "number", rate.baseCartonPrice ?? "0", 'min="0" step="0.01"')}${input("Base PC price (Rs)", "basePiecePrice", "number", rate.basePiecePrice ?? "0", 'min="0" step="0.0001"')}${input("Amount for GST (Rs)", "amountForGst", "number", rate.amountForGst ?? "0", 'min="0" step="0.01"')}${input("Disc. (Rs)", "discountAmount", "number", rate.discountAmount ?? "0", 'min="0" step="0.01"')}${input("GST (Rs)", "gstAmount", "number", rate.gstAmount ?? "0", 'min="0" step="0.01"')}${input("Adv. Tax (Rs)", "advTaxAmount", "number", rate.advTaxAmount ?? "0", 'min="0" step="0.01"')}${input("Net Amount / PC (Rs)", "pieceRate", "number", rate.pieceRate ?? "0", 'min="0" step="0.0001" required')}${input("Net Carton Rate (Rs)", "cartonRate", "number", rate.cartonRate ?? "0", 'min="0" step="0.01"')}${input("Effective date", "effectiveAt", "date", dateInput())}`;
+  return `${input("Brand", "brand", "text", product?.brand?.name || "", "required")}${input("Product name", "name", "text", product?.name || "", "required")}${input("SKU", "sku", "text", product?.sku || "", "required")}${input("Pcs / CS", "piecesPerCarton", "number", product?.piecesPerCarton || "1", 'min="1" required')}${input("Net weight (kg)", "netWeight", "number", product?.netWeight ?? "", 'min="0" step="0.0001" placeholder="Optional"')}${input("Base CS price (Rs)", "baseCartonPrice", "number", rate.baseCartonPrice ?? "0", 'min="0" step="0.01"')}${input("Base PC price (Rs)", "basePiecePrice", "number", rate.basePiecePrice ?? "0", 'min="0" step="0.0001"')}${input("Amount for GST (Rs)", "amountForGst", "number", rate.amountForGst ?? "0", 'min="0" step="0.01"')}${input("Disc. (Rs)", "discountAmount", "number", rate.discountAmount ?? "0", 'min="0" step="0.01"')}${input("GST (Rs)", "gstAmount", "number", rate.gstAmount ?? "0", 'min="0" step="0.01"')}${input("Adv. Tax (Rs)", "advTaxAmount", "number", rate.advTaxAmount ?? "0", 'min="0" step="0.01"')}${input("Net Amount / PC (Rs)", "pieceRate", "number", rate.pieceRate ?? "0", 'min="0" step="0.0001" required')}${input("Effective date", "effectiveAt", "date", dateInput())}`;
 }
 function bindProductRateCalc(form) {
   const get = (name) => form.elements[name];
@@ -399,19 +399,10 @@ function bindProductRateCalc(form) {
     const disc = Number(get("discountAmount").value || 0);
     const gst = Number(get("gstAmount").value || 0);
     const adv = Number(get("advTaxAmount").value || 0);
-    const pcs = Number(get("piecesPerCarton").value || 1);
     const netPc = Math.max(0, base - disc + gst + adv);
     get("pieceRate").value = netPc.toFixed(2);
-    get("cartonRate").value = (netPc * pcs).toFixed(2);
-  };
-  const recalcCarton = () => {
-    const pcs = Number(get("piecesPerCarton").value || 1);
-    const netPc = Number(get("pieceRate").value || 0);
-    get("cartonRate").value = (netPc * pcs).toFixed(2);
   };
   ["basePiecePrice", "discountAmount", "gstAmount", "advTaxAmount"].forEach((name) => get(name)?.addEventListener("input", recalcFromBreakdown));
-  get("pieceRate")?.addEventListener("input", recalcCarton);
-  get("piecesPerCarton")?.addEventListener("input", recalcCarton);
 }
 function normalizeProductPayload(form) {
   const payload = Object.fromEntries(new FormData(form));
@@ -425,11 +416,11 @@ async function showProducts(main) {
   const rows = products.map((product) => {
     const r = product.rates[0] || {};
     const actions = isManager() ? `<button class="btn secondary small" data-edit-product="${esc(product.id)}">Edit</button><button class="btn secondary small" data-rate-history="${esc(product.id)}" data-product-name="${esc(product.name)}">Rates</button><button class="btn danger small" data-delete-product="${esc(product.id)}" data-product-name="${esc(product.name)}">Delete</button>` : "";
-    return `<tr><td><strong>${esc(product.brand.name)}</strong></td><td>${esc(product.name)}</td><td class="mono">${esc(product.sku)}</td><td class="num">${product.piecesPerCarton}</td><td class="num">${weightText(product.netWeight)}</td><td class="num">${money(r.basePiecePrice)}</td><td class="num">${money(r.discountAmount)}</td><td class="num">${money(r.gstAmount)}</td><td class="num">${money(r.advTaxAmount)}</td><td class="num"><strong>${money(r.pieceRate)}</strong></td><td class="num"><strong>${money(r.cartonRate)}</strong></td><td>${dateText(r.effectiveAt)}</td><td><div class="actions">${actions}</div></td></tr>`;
+    return `<tr><td><strong>${esc(product.brand.name)}</strong></td><td>${esc(product.name)}</td><td class="mono">${esc(product.sku)}</td><td class="num">${product.piecesPerCarton}</td><td class="num">${weightText(product.netWeight)}</td><td class="num">${money(r.basePiecePrice)}</td><td class="num">${money(r.discountAmount)}</td><td class="num">${money(r.gstAmount)}</td><td class="num">${money(r.advTaxAmount)}</td><td class="num"><strong>${money(r.pieceRate)}</strong></td><td>${dateText(r.effectiveAt)}</td><td><div class="actions">${actions}</div></td></tr>`;
   });
   const schemeRows = schemes.map((scheme) => `<tr><td><strong>${esc(scheme.name)}</strong>${scheme.description ? `<div class="muted">${esc(scheme.description)}</div>` : ""}</td><td>${scheme.products.map((row) => `${esc(row.product.name)} · ${row.freePieces} free · ${row.discountPercent}%`).join("; ")}</td><td>${activeBadge(scheme.active)}</td><td><div class="actions">${isManager() ? `<button class="btn secondary small" data-edit-scheme="${esc(scheme.id)}">Edit</button><button class="btn danger small" data-delete-scheme="${esc(scheme.id)}" data-scheme-name="${esc(scheme.name)}">Delete</button>` : ""}</div></td></tr>`);
   const toolbar = `<div class="toolbar"><input type="search" id="product-search" class="search-input" placeholder="Search brand, product, SKU…">${isManager() ? `<button class="btn secondary" id="sync-pdf-catalog-btn">Sync PDF Rate Book (33)</button><button class="btn secondary" id="new-scheme-btn">+ Scheme</button><button class="btn" id="new-product-btn">+ Product</button>` : ""}</div>`;
-  main.innerHTML = `${pageHead("Rate book", `${products.length} active products · billing uses Net PC rate`, toolbar)}<div id="product-table-wrap">${panel("Products", table(["Brand", "Product", "SKU", "Pcs/CS", "Weight", "Base PC", "Disc.", "GST", "Adv.Tax", "Net PC", "Net CS", "Effective", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Schemes", table(["Scheme", "Rule", "Status", "Actions"], schemeRows, "No schemes configured."))}`;
+  main.innerHTML = `${pageHead("Rate book", `${products.length} active products · billing uses Net PC rate`, toolbar)}<div id="product-table-wrap">${panel("Products", table(["Brand", "Product", "SKU", "Pcs/CS", "Weight", "Base PC", "Disc.", "GST", "Adv.Tax", "Net PC", "Effective", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Schemes", table(["Scheme", "Rule", "Status", "Actions"], schemeRows, "No schemes configured."))}`;
   bindSearch("product-search", document.getElementById("product-table-wrap"));
   const syncBtn = document.getElementById("sync-pdf-catalog-btn");
   if (syncBtn) syncBtn.onclick = async () => {
@@ -473,7 +464,7 @@ async function showProducts(main) {
   main.querySelectorAll("[data-rate-history]").forEach((button) => button.addEventListener("click", async () => {
     try {
       const { rates } = await api(`/api/products/${button.dataset.rateHistory}/rates`);
-      openModal(`Rate history · ${button.dataset.productName}`, table(["Effective", "Base PC", "Disc.", "GST", "Adv.Tax", "Net PC", "Net CS"], rates.map((r) => `<tr><td>${dateText(r.effectiveAt)}</td><td class="num">${money(r.basePiecePrice)}</td><td class="num">${money(r.discountAmount)}</td><td class="num">${money(r.gstAmount)}</td><td class="num">${money(r.advTaxAmount)}</td><td class="num"><strong>${money(r.pieceRate)}</strong></td><td class="num"><strong>${money(r.cartonRate)}</strong></td></tr>`), "No rate history."), { wide: true });
+      openModal(`Rate history · ${button.dataset.productName}`, table(["Effective", "Base PC", "Disc.", "GST", "Adv.Tax", "Net PC"], rates.map((r) => `<tr><td>${dateText(r.effectiveAt)}</td><td class="num">${money(r.basePiecePrice)}</td><td class="num">${money(r.discountAmount)}</td><td class="num">${money(r.gstAmount)}</td><td class="num">${money(r.advTaxAmount)}</td><td class="num"><strong>${money(r.pieceRate)}</strong></td></tr>`), "No rate history."), { wide: true });
     } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-edit-scheme]").forEach((button) => button.addEventListener("click", () => {
