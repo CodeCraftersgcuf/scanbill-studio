@@ -16,6 +16,7 @@ import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { calculateCashTotal, calculateInvoice, decimalString } from "./core/money.js";
 import { extractText, parseBillText, parsePickListText, sha256File } from "./core/ocr.js";
+import { PDF_CATALOG_META, PDF_MASTER_CATALOG } from "./core/pdfCatalog.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const app = express();
@@ -409,6 +410,39 @@ app.get("/api/profiles/:id", requireAuth, asyncRoute(async (req, res) => {
   });
 }));
 
+function optionalDecimal(value, name) {
+  if (value === undefined) return undefined;
+  if (value === null || String(value).trim() === "") return null;
+  return amount(value, name);
+}
+function rateBreakdownSchema() {
+  return {
+    baseCartonPrice: z.string().optional(),
+    basePiecePrice: z.string().optional(),
+    amountForGst: z.string().optional(),
+    discountAmount: z.string().optional(),
+    gstAmount: z.string().optional(),
+    advTaxAmount: z.string().optional(),
+  };
+}
+function buildRateData(input, currentRate = null) {
+  const pick = (key, label) => {
+    const val = input[key];
+    if (val !== undefined && String(val).trim() !== "") return amount(val, label);
+    return currentRate?.[key] ?? new Prisma.Decimal(0);
+  };
+  return {
+    cartonRate: pick("cartonRate", "carton rate"),
+    pieceRate: pick("pieceRate", "piece rate"),
+    baseCartonPrice: pick("baseCartonPrice", "base carton price"),
+    basePiecePrice: pick("basePiecePrice", "base piece price"),
+    amountForGst: pick("amountForGst", "amount for GST"),
+    discountAmount: pick("discountAmount", "discount"),
+    gstAmount: pick("gstAmount", "GST"),
+    advTaxAmount: pick("advTaxAmount", "advance tax"),
+  };
+}
+
 app.get("/api/products", requireAuth, asyncRoute(async (_req, res) => {
   const products = await prisma.product.findMany({ where: { active: true }, include: { brand: true, rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } }, orderBy: [{ brand: { name: "asc" } }, { name: "asc" }] });
   res.json({ products });
@@ -417,27 +451,96 @@ app.get("/api/products/:id/rates", requireAuth, requireRole("owner", "admin"), a
   const rates = await prisma.productRate.findMany({ where: { productId: req.params.id }, orderBy: { effectiveAt: "desc" }, take: 100 });
   res.json({ rates });
 }));
+app.post("/api/products/sync-pdf-catalog", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const pdfSkus = new Set(PDF_MASTER_CATALOG.map((row) => row.sku));
+  const now = new Date();
+  const result = await prisma.$transaction(async (tx) => {
+    const brandMap = new Map();
+    for (const row of PDF_MASTER_CATALOG) {
+      if (!brandMap.has(row.brand)) {
+        const brand = await tx.brand.upsert({ where: { name: row.brand }, create: { name: row.brand }, update: {} });
+        brandMap.set(row.brand, brand);
+      }
+      const brand = brandMap.get(row.brand);
+      const product = await tx.product.upsert({
+        where: { sku: row.sku },
+        create: { brandId: brand.id, sku: row.sku, name: row.name, unit: row.unit, piecesPerCarton: row.piecesPerCarton, netWeight: row.netWeight, active: true },
+        update: { brandId: brand.id, name: row.name, unit: row.unit, piecesPerCarton: row.piecesPerCarton, active: true },
+      });
+      const latest = await tx.productRate.findFirst({ where: { productId: product.id }, orderBy: { effectiveAt: "desc" } });
+      const sameRate = latest &&
+        new Prisma.Decimal(latest.pieceRate).eq(row.pieceRate) &&
+        new Prisma.Decimal(latest.cartonRate).eq(row.cartonRate) &&
+        new Prisma.Decimal(latest.baseCartonPrice).eq(row.baseCartonPrice) &&
+        new Prisma.Decimal(latest.basePiecePrice).eq(row.basePiecePrice) &&
+        new Prisma.Decimal(latest.amountForGst).eq(row.amountForGst) &&
+        new Prisma.Decimal(latest.discountAmount).eq(row.discountAmount) &&
+        new Prisma.Decimal(latest.gstAmount).eq(row.gstAmount) &&
+        new Prisma.Decimal(latest.advTaxAmount).eq(row.advTaxAmount);
+      if (!sameRate) {
+        await tx.productRate.create({
+          data: {
+            productId: product.id,
+            effectiveAt: now,
+            cartonRate: amount(row.cartonRate, "carton rate"),
+            pieceRate: amount(row.pieceRate, "piece rate"),
+            baseCartonPrice: amount(row.baseCartonPrice, "base carton price"),
+            basePiecePrice: amount(row.basePiecePrice, "base piece price"),
+            amountForGst: amount(row.amountForGst, "amount for GST"),
+            discountAmount: amount(row.discountAmount, "discount"),
+            gstAmount: amount(row.gstAmount, "GST"),
+            advTaxAmount: amount(row.advTaxAmount, "advance tax"),
+          },
+        });
+      }
+    }
+    const nonPdfProducts = await tx.product.findMany({ where: { sku: { notIn: [...pdfSkus] } }, select: { id: true } });
+    let deletedOld = 0;
+    let archivedOld = 0;
+    for (const old of nonPdfProducts) {
+      const [invItems, ordItems, retItems, pickItems] = await Promise.all([
+        tx.invoiceItem.count({ where: { productId: old.id } }),
+        tx.orderItem.count({ where: { productId: old.id } }),
+        tx.returnItem.count({ where: { productId: old.id } }),
+        tx.pickListItem.count({ where: { productId: old.id } }),
+      ]);
+      if (invItems + ordItems + retItems + pickItems > 0) {
+        await tx.product.update({ where: { id: old.id }, data: { active: false } });
+        archivedOld += 1;
+      } else {
+        await tx.product.delete({ where: { id: old.id } });
+        deletedOld += 1;
+      }
+    }
+    const summary = { invoiceNo: PDF_CATALOG_META.invoiceNo, syncedCount: PDF_MASTER_CATALOG.length, deletedOld, archivedOld };
+    await audit(tx, req.session.user.id, "products.pdf_catalog_synced", "product", null, summary);
+    return summary;
+  }, { timeout: 30_000 });
+  res.json(result);
+}));
 app.post("/api/products", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
-  const input = z.object({ brand: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(160), sku: z.string().trim().min(1).max(60), unit: z.string().max(30).optional().default("piece"), piecesPerCarton: z.number().int().positive().max(10000).optional().default(1), cartonRate: z.string().optional().default("0"), pieceRate: z.string(), effectiveAt: z.string().optional() }).parse(req.body);
+  const input = z.object({ brand: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(160), sku: z.string().trim().min(1).max(60), unit: z.string().max(30).optional().default("piece"), piecesPerCarton: z.number().int().positive().max(10000).optional().default(1), netWeight: z.string().nullable().optional(), cartonRate: z.string().optional().default("0"), pieceRate: z.string(), effectiveAt: z.string().optional(), ...rateBreakdownSchema() }).parse(req.body);
   const product = await prisma.$transaction(async (tx) => {
     const brand = await tx.brand.upsert({ where: { name: input.brand }, create: { name: input.brand }, update: {} });
-    const created = await tx.product.create({ data: { brandId: brand.id, name: input.name, sku: input.sku, unit: input.unit, piecesPerCarton: input.piecesPerCarton } });
-    await tx.productRate.create({ data: { productId: created.id, effectiveAt: input.effectiveAt ? parseDate(input.effectiveAt, "effective date") : new Date(), cartonRate: amount(input.cartonRate, "carton rate"), pieceRate: amount(input.pieceRate, "piece rate") } });
+    const created = await tx.product.create({ data: { brandId: brand.id, name: input.name, sku: input.sku, unit: input.unit, piecesPerCarton: input.piecesPerCarton, netWeight: optionalDecimal(input.netWeight, "net weight") } });
+    await tx.productRate.create({ data: { productId: created.id, effectiveAt: input.effectiveAt ? parseDate(input.effectiveAt, "effective date") : new Date(), ...buildRateData(input) } });
     await audit(tx, req.session.user.id, "product.created", "product", created.id);
     return created;
   });
   res.status(201).json({ product });
 }));
 app.patch("/api/products/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
-  const input = z.object({ name: z.string().trim().min(1).max(160).optional(), sku: z.string().trim().min(1).max(60).optional(), brand: z.string().trim().min(1).max(100).optional(), unit: z.string().max(30).optional(), piecesPerCarton: z.number().int().positive().max(10000).optional(), cartonRate: z.string().optional(), pieceRate: z.string().optional(), effectiveAt: z.string().optional(), active: z.boolean().optional() }).parse(req.body);
+  const input = z.object({ name: z.string().trim().min(1).max(160).optional(), sku: z.string().trim().min(1).max(60).optional(), brand: z.string().trim().min(1).max(100).optional(), unit: z.string().max(30).optional(), piecesPerCarton: z.number().int().positive().max(10000).optional(), netWeight: z.string().nullable().optional(), cartonRate: z.string().optional(), pieceRate: z.string().optional(), effectiveAt: z.string().optional(), active: z.boolean().optional(), ...rateBreakdownSchema() }).parse(req.body);
+  const hasRateChange = ["cartonRate", "pieceRate", "baseCartonPrice", "basePiecePrice", "amountForGst", "discountAmount", "gstAmount", "advTaxAmount"].some((k) => input[k] !== undefined);
   const product = await prisma.$transaction(async (tx) => {
     const existing = await tx.product.findUnique({ where: { id: req.params.id } });
     if (!existing) throw httpError(404, "Product not found");
     const brand = input.brand ? await tx.brand.upsert({ where: { name: input.brand }, create: { name: input.brand }, update: {} }) : null;
-    const updated = await tx.product.update({ where: { id: existing.id }, data: { name: input.name, sku: input.sku, unit: input.unit, piecesPerCarton: input.piecesPerCarton, active: input.active, brandId: brand?.id } });
-    if (input.cartonRate !== undefined || input.pieceRate !== undefined) {
+    const netWeight = input.netWeight !== undefined ? optionalDecimal(input.netWeight, "net weight") : undefined;
+    const updated = await tx.product.update({ where: { id: existing.id }, data: { name: input.name, sku: input.sku, unit: input.unit, piecesPerCarton: input.piecesPerCarton, netWeight, active: input.active, brandId: brand?.id } });
+    if (hasRateChange) {
       const currentRate = await tx.productRate.findFirst({ where: { productId: existing.id, effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" } });
-      await tx.productRate.create({ data: { productId: existing.id, effectiveAt: input.effectiveAt ? parseDate(input.effectiveAt, "effective date") : new Date(), cartonRate: amount(input.cartonRate ?? currentRate?.cartonRate ?? "0", "carton rate"), pieceRate: amount(input.pieceRate ?? currentRate?.pieceRate ?? "0", "piece rate") } });
+      await tx.productRate.create({ data: { productId: existing.id, effectiveAt: input.effectiveAt ? parseDate(input.effectiveAt, "effective date") : new Date(), ...buildRateData(input, currentRate) } });
     }
     await audit(tx, req.session.user.id, "product.updated", "product", updated.id, { fields: Object.keys(input) });
     return updated;

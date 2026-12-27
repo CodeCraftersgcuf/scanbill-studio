@@ -384,18 +384,73 @@ async function showStaff(main) {
   }));
 }
 
+function weightText(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const num = Number(value);
+  return Number.isFinite(num) ? `${num.toFixed(2)} kg` : "—";
+}
+function productFormFields(product = null, rate = {}) {
+  return `${input("Brand", "brand", "text", product?.brand?.name || "", "required")}${input("Product name", "name", "text", product?.name || "", "required")}${input("SKU", "sku", "text", product?.sku || "", "required")}${input("Pcs / CS", "piecesPerCarton", "number", product?.piecesPerCarton || "1", 'min="1" required')}${input("Net weight (kg)", "netWeight", "number", product?.netWeight ?? "", 'min="0" step="0.0001" placeholder="Optional"')}${input("Base CS price (Rs)", "baseCartonPrice", "number", rate.baseCartonPrice ?? "0", 'min="0" step="0.01"')}${input("Base PC price (Rs)", "basePiecePrice", "number", rate.basePiecePrice ?? "0", 'min="0" step="0.0001"')}${input("Amount for GST (Rs)", "amountForGst", "number", rate.amountForGst ?? "0", 'min="0" step="0.01"')}${input("Disc. (Rs)", "discountAmount", "number", rate.discountAmount ?? "0", 'min="0" step="0.01"')}${input("GST (Rs)", "gstAmount", "number", rate.gstAmount ?? "0", 'min="0" step="0.01"')}${input("Adv. Tax (Rs)", "advTaxAmount", "number", rate.advTaxAmount ?? "0", 'min="0" step="0.01"')}${input("Net Amount / PC (Rs)", "pieceRate", "number", rate.pieceRate ?? "0", 'min="0" step="0.0001" required')}${input("Net Carton Rate (Rs)", "cartonRate", "number", rate.cartonRate ?? "0", 'min="0" step="0.01"')}${input("Effective date", "effectiveAt", "date", dateInput())}`;
+}
+function bindProductRateCalc(form) {
+  const get = (name) => form.elements[name];
+  const recalcFromBreakdown = () => {
+    const base = Number(get("basePiecePrice").value || 0);
+    const disc = Number(get("discountAmount").value || 0);
+    const gst = Number(get("gstAmount").value || 0);
+    const adv = Number(get("advTaxAmount").value || 0);
+    const pcs = Number(get("piecesPerCarton").value || 1);
+    const netPc = Math.max(0, base - disc + gst + adv);
+    get("pieceRate").value = netPc.toFixed(2);
+    get("cartonRate").value = (netPc * pcs).toFixed(2);
+  };
+  const recalcCarton = () => {
+    const pcs = Number(get("piecesPerCarton").value || 1);
+    const netPc = Number(get("pieceRate").value || 0);
+    get("cartonRate").value = (netPc * pcs).toFixed(2);
+  };
+  ["basePiecePrice", "discountAmount", "gstAmount", "advTaxAmount"].forEach((name) => get(name)?.addEventListener("input", recalcFromBreakdown));
+  get("pieceRate")?.addEventListener("input", recalcCarton);
+  get("piecesPerCarton")?.addEventListener("input", recalcCarton);
+}
+function normalizeProductPayload(form) {
+  const payload = Object.fromEntries(new FormData(form));
+  payload.piecesPerCarton = Number(payload.piecesPerCarton);
+  if (payload.netWeight === "") payload.netWeight = null;
+  return payload;
+}
+
 async function showProducts(main) {
   const [{ products }, { schemes }] = await Promise.all([api("/api/products"), api("/api/schemes")]);
-  const rows = products.map((product) => `<tr><td><strong>${esc(product.brand.name)}</strong></td><td>${esc(product.name)}</td><td class="mono">${esc(product.sku)}</td><td class="num">${product.piecesPerCarton}</td><td class="num">${money(product.rates[0]?.pieceRate)}</td><td class="num">${money(product.rates[0]?.cartonRate)}</td><td>${dateText(product.rates[0]?.effectiveAt)}</td><td>${activeBadge(product.active)}</td><td><div class="actions">${isManager() ? `<button class="btn secondary small" data-edit-product="${esc(product.id)}">Edit</button><button class="btn secondary small" data-rate-history="${esc(product.id)}" data-product-name="${esc(product.name)}">Rates</button><button class="btn danger small" data-delete-product="${esc(product.id)}" data-product-name="${esc(product.name)}">Delete</button>` : ""}</div></td></tr>`);
+  const rows = products.map((product) => {
+    const r = product.rates[0] || {};
+    const actions = isManager() ? `<button class="btn secondary small" data-edit-product="${esc(product.id)}">Edit</button><button class="btn secondary small" data-rate-history="${esc(product.id)}" data-product-name="${esc(product.name)}">Rates</button><button class="btn danger small" data-delete-product="${esc(product.id)}" data-product-name="${esc(product.name)}">Delete</button>` : "";
+    return `<tr><td><strong>${esc(product.brand.name)}</strong></td><td>${esc(product.name)}</td><td class="mono">${esc(product.sku)}</td><td class="num">${product.piecesPerCarton}</td><td class="num">${weightText(product.netWeight)}</td><td class="num">${money(r.basePiecePrice)}</td><td class="num">${money(r.discountAmount)}</td><td class="num">${money(r.gstAmount)}</td><td class="num">${money(r.advTaxAmount)}</td><td class="num"><strong>${money(r.pieceRate)}</strong></td><td class="num"><strong>${money(r.cartonRate)}</strong></td><td>${dateText(r.effectiveAt)}</td><td><div class="actions">${actions}</div></td></tr>`;
+  });
   const schemeRows = schemes.map((scheme) => `<tr><td><strong>${esc(scheme.name)}</strong>${scheme.description ? `<div class="muted">${esc(scheme.description)}</div>` : ""}</td><td>${scheme.products.map((row) => `${esc(row.product.name)} · ${row.freePieces} free · ${row.discountPercent}%`).join("; ")}</td><td>${activeBadge(scheme.active)}</td><td><div class="actions">${isManager() ? `<button class="btn secondary small" data-edit-scheme="${esc(scheme.id)}">Edit</button><button class="btn danger small" data-delete-scheme="${esc(scheme.id)}" data-scheme-name="${esc(scheme.name)}">Delete</button>` : ""}</div></td></tr>`);
-  const toolbar = `<div class="toolbar"><input type="search" id="product-search" class="search-input" placeholder="Search brand, product, SKU…">${isManager() ? `<button class="btn secondary" id="new-scheme-btn">+ Scheme</button><button class="btn" id="new-product-btn">+ Product</button>` : ""}</div>`;
-  main.innerHTML = `${pageHead("Rate book", `${products.length} products`, toolbar)}<div id="product-table-wrap">${panel("Products", table(["Brand", "Product", "SKU", "Pcs/CS", "Piece rate", "Carton rate", "Effective", "Status", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Schemes", table(["Scheme", "Rule", "Status", "Actions"], schemeRows, "No schemes configured."))}`;
+  const toolbar = `<div class="toolbar"><input type="search" id="product-search" class="search-input" placeholder="Search brand, product, SKU…">${isManager() ? `<button class="btn secondary" id="sync-pdf-catalog-btn">Sync PDF Rate Book (33)</button><button class="btn secondary" id="new-scheme-btn">+ Scheme</button><button class="btn" id="new-product-btn">+ Product</button>` : ""}</div>`;
+  main.innerHTML = `${pageHead("Rate book", `${products.length} active products · billing uses Net PC rate`, toolbar)}<div id="product-table-wrap">${panel("Products", table(["Brand", "Product", "SKU", "Pcs/CS", "Weight", "Base PC", "Disc.", "GST", "Adv.Tax", "Net PC", "Net CS", "Effective", "Actions"], rows))}</div><div style="height:16px"></div>${panel("Schemes", table(["Scheme", "Rule", "Status", "Actions"], schemeRows, "No schemes configured."))}`;
   bindSearch("product-search", document.getElementById("product-table-wrap"));
+  const syncBtn = document.getElementById("sync-pdf-catalog-btn");
+  if (syncBtn) syncBtn.onclick = async () => {
+    if (!confirm("Replace active Rate Book with the 33 SKUs from Invoice NWB000099287 (Net Amount used for billing)?\n\nUnused old products will be deleted. Products used in past bills will be archived.")) return;
+    syncBtn.disabled = true;
+    try {
+      const res = await api("/api/products/sync-pdf-catalog", { method: "POST" });
+      toast(`Synced ${res.syncedCount} PDF SKUs (${res.deletedOld} deleted, ${res.archivedOld} archived)`);
+      renderPage();
+    } catch (e) {
+      toast(e.message, true);
+      syncBtn.disabled = false;
+    }
+  };
   const newProdBtn = document.getElementById("new-product-btn");
   if (newProdBtn) newProdBtn.onclick = () => {
-    const body = openModal("Add product", `<form id="product-form" class="form-grid">${input("Brand", "brand", "text", "", "required")}${input("Product name", "name", "text", "", "required")}${input("SKU", "sku", "text", "", "required")}${input("Pcs per carton", "piecesPerCarton", "number", "1", 'min="1" required')}${input("Piece rate (Rs)", "pieceRate", "number", "0", 'min="0" step="0.0001" required')}${input("Carton rate (Rs)", "cartonRate", "number", "0", 'min="0" step="0.01"')}${input("Effective date", "effectiveAt", "date", dateInput())}<div class="span-2 actions" style="margin-top:8px"><button class="btn" type="submit">Add product</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    const body = openModal("Add product", `<form id="product-form" class="form-grid">${productFormFields()}<div class="span-2 actions" style="margin-top:8px"><button class="btn" type="submit">Add product</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
     body.querySelector("[data-close-modal]").onclick = closeModal;
-    body.querySelector("#product-form").onsubmit = async (event) => { event.preventDefault(); const payload = Object.fromEntries(new FormData(event.currentTarget)); payload.piecesPerCarton = Number(payload.piecesPerCarton); try { await api("/api/products", { method: "POST", body: payload }); closeModal(); toast("Product added"); renderPage(); } catch (e) { toast(e.message, true); } };
+    const form = body.querySelector("#product-form");
+    bindProductRateCalc(form);
+    form.onsubmit = async (event) => { event.preventDefault(); try { await api("/api/products", { method: "POST", body: normalizeProductPayload(event.currentTarget) }); closeModal(); toast("Product added"); renderPage(); } catch (e) { toast(e.message, true); } };
   };
   const newSchemeBtn = document.getElementById("new-scheme-btn");
   if (newSchemeBtn) newSchemeBtn.onclick = () => {
@@ -406,19 +461,19 @@ async function showProducts(main) {
   main.querySelectorAll("[data-edit-product]").forEach((button) => button.addEventListener("click", () => {
     const product = products.find((p) => p.id === button.dataset.editProduct); if (!product) return;
     const rate = product.rates[0] || {};
-    const body = openModal(`Edit ${product.name}`, `<form id="edit-product-form" class="form-grid">${input("Brand", "brand", "text", product.brand.name, "required")}${input("Product name", "name", "text", product.name, "required")}${input("SKU", "sku", "text", product.sku, "required")}${input("Pcs per carton", "piecesPerCarton", "number", product.piecesPerCarton, 'min="1" required')}${input("Piece rate (Rs)", "pieceRate", "number", rate.pieceRate || "0", 'min="0" step="0.0001"')}${input("Carton rate (Rs)", "cartonRate", "number", rate.cartonRate || "0", 'min="0" step="0.01"')}${input("Effective date", "effectiveAt", "date", dateInput())}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
+    const body = openModal(`Edit ${product.name}`, `<form id="edit-product-form" class="form-grid">${productFormFields(product, rate)}<div class="span-2 actions" style="margin-top:8px"><button class="btn">Save</button><button type="button" class="btn secondary" data-close-modal>Cancel</button></div></form>`, { wide: true });
     body.querySelector("[data-close-modal]").onclick = closeModal;
-    body.querySelector("#edit-product-form").onsubmit = async (event) => {
+    const form = body.querySelector("#edit-product-form");
+    bindProductRateCalc(form);
+    form.onsubmit = async (event) => {
       event.preventDefault();
-      const payload = Object.fromEntries(new FormData(event.currentTarget));
-      payload.piecesPerCarton = Number(payload.piecesPerCarton);
-      try { await api(`/api/products/${product.id}`, { method: "PATCH", body: payload }); closeModal(); toast("Product updated"); renderPage(); } catch (e) { toast(e.message, true); }
+      try { await api(`/api/products/${product.id}`, { method: "PATCH", body: normalizeProductPayload(event.currentTarget) }); closeModal(); toast("Product updated"); renderPage(); } catch (e) { toast(e.message, true); }
     };
   }));
   main.querySelectorAll("[data-rate-history]").forEach((button) => button.addEventListener("click", async () => {
     try {
       const { rates } = await api(`/api/products/${button.dataset.rateHistory}/rates`);
-      openModal(`Rate history · ${button.dataset.productName}`, table(["Effective", "Piece rate", "Carton rate"], rates.map((r) => `<tr><td>${dateText(r.effectiveAt)}</td><td class="num">${money(r.pieceRate)}</td><td class="num">${money(r.cartonRate)}</td></tr>`), "No rate history."));
+      openModal(`Rate history · ${button.dataset.productName}`, table(["Effective", "Base PC", "Disc.", "GST", "Adv.Tax", "Net PC", "Net CS"], rates.map((r) => `<tr><td>${dateText(r.effectiveAt)}</td><td class="num">${money(r.basePiecePrice)}</td><td class="num">${money(r.discountAmount)}</td><td class="num">${money(r.gstAmount)}</td><td class="num">${money(r.advTaxAmount)}</td><td class="num"><strong>${money(r.pieceRate)}</strong></td><td class="num"><strong>${money(r.cartonRate)}</strong></td></tr>`), "No rate history."), { wide: true });
     } catch (e) { toast(e.message, true); }
   }));
   main.querySelectorAll("[data-edit-scheme]").forEach((button) => button.addEventListener("click", () => {

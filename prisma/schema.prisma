@@ -124,6 +124,7 @@ model Product {
   name            String
   unit            String          @default("piece")
   piecesPerCarton Int             @default(1)
+  netWeight       Decimal?        @db.Decimal(10, 4)
   active          Boolean         @default(true)
   brand           Brand           @relation(fields: [brandId], references: [id], onDelete: Restrict)
   rates           ProductRate[]
@@ -139,12 +140,18 @@ model Product {
 }
 
 model ProductRate {
-  id          String   @id @default(cuid())
-  productId   String
-  effectiveAt DateTime @default(now())
-  cartonRate  Decimal  @db.Decimal(14, 2)
-  pieceRate   Decimal  @db.Decimal(14, 4)
-  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  id              String   @id @default(cuid())
+  productId       String
+  effectiveAt     DateTime @default(now())
+  cartonRate      Decimal  @db.Decimal(14, 2)
+  pieceRate       Decimal  @db.Decimal(14, 4)
+  baseCartonPrice Decimal  @default(0) @db.Decimal(14, 2)
+  basePiecePrice  Decimal  @default(0) @db.Decimal(14, 4)
+  amountForGst    Decimal  @default(0) @db.Decimal(14, 2)
+  discountAmount  Decimal  @default(0) @db.Decimal(14, 2)
+  gstAmount       Decimal  @default(0) @db.Decimal(14, 2)
+  advTaxAmount    Decimal  @default(0) @db.Decimal(14, 2)
+  product         Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([productId, effectiveAt])
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateCashTotal, calculateInvoice, decimalString } from "../src/core/money.js";
 import { parseBillText } from "../src/core/ocr.js";
+import { PDF_CATALOG_META, PDF_MASTER_CATALOG } from "../src/core/pdfCatalog.js";
 
 test("invoice totals use integer-cent rounding and place tax on gross", () => {
   const result = calculateInvoice([
@@ -104,5 +105,22 @@ test("pick list extracts warehouse, van, delivery person, status, and Nawab & So
   assert.equal(result.invoices.length, 2);
   assert.equal(result.invoices[1].customerName, "NEW REHMAN KARYANA STORE");
   assert.deepEqual(result.warnings, []);
+});
+
+test("PDF master catalog contains all 33 SKUs matching invoice NWB000099287 totals", () => {
+  const sum = (field) => (PDF_MASTER_CATALOG.reduce((total, row) => total + Math.round(Number(row[field]) * 100), 0) / 100).toFixed(2);
+  assert.equal(PDF_MASTER_CATALOG.length, 33);
+  assert.equal(new Set(PDF_MASTER_CATALOG.map((row) => row.sku)).size, 33);
+  assert.equal(sum("basePiecePrice"), "20567.20");
+  assert.equal(sum("discountAmount"), "853.50");
+  // Printed PDF footer uses unrounded sub-paisa line values (0.01-0.03 diff vs sum of rounded lines).
+  assert.equal(sum("amountForGst"), "21931.34");
+  assert.equal(sum("gstAmount"), "3947.66");
+  assert.equal(sum("advTaxAmount"), "118.28");
+  assert.equal(sum("pieceRate"), "23779.66");
+  assert.ok(Math.abs(Number(sum("pieceRate")) - Number(PDF_CATALOG_META.statedNetTotal)) <= 0.02);
+  for (const row of PDF_MASTER_CATALOG) {
+    assert.equal(row.cartonRate, (Number(row.pieceRate) * row.piecesPerCarton).toFixed(2));
+  }
 });
 
