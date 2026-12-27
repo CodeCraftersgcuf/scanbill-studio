@@ -751,7 +751,7 @@ async function showScan(main) {
   state.scanKind ||= state.user.role === "order_booker" ? "bill" : "picklist";
   if (state.user.role === "dsr") state.scanDsrId = state.user.id;
   const dsrOptions = (selected = "") => `<option value="">Select DSR…</option>${state.importDsrs.map(d => `<option value="${esc(d.id)}" ${d.id === selected ? "selected" : ""}>${esc(d.name)}</option>`).join("")}`;
-  const rows = imports.map(item => `<tr><td><button class="btn secondary small" data-import="${esc(item.id)}">${esc(item.parsedData?.picklistNo || item.originalName)}</button></td><td>${esc(item.parsedData?.dsrName || "—")}</td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td><td class="num">${item.parsedData?.extractedLineCount ?? "—"}</td><td><div class="actions"><button class="btn secondary small" data-import="${esc(item.id)}">Open</button><button class="btn danger small" data-delete-import="${esc(item.id)}" data-import-name="${esc(item.parsedData?.picklistNo || item.originalName)}">Delete</button></div></td></tr>`);
+  const rows = imports.map(item => `<tr><td><button class="btn secondary small" data-import="${esc(item.id)}">${esc(item.parsedData?.picklistNo || item.originalName)}</button></td><td>${esc(item.parsedData?.dsrName || "—")}</td><td>${dateText(item.createdAt)}</td><td>${statusBadge(item.status)}</td><td class="num">${item.parsedData?.extractedLineCount ?? "—"}</td><td><div class="actions"><button class="btn secondary small" data-import="${esc(item.id)}">Open</button><a class="btn secondary small" href="/api/imports/${encodeURIComponent(item.id)}/pdf" target="_blank" rel="noopener">Print</a><button class="btn danger small" data-delete-import="${esc(item.id)}" data-import-name="${esc(item.parsedData?.picklistNo || item.originalName)}">Delete</button></div></td></tr>`);
   main.innerHTML = `${pageHead("Scan & bill", "", isManager() ? `<button type="button" class="btn secondary" id="new-import-dsr">+ Add DSR</button>` : "")}
     <div class="scan-bar">
       ${select("Type", "scan-kind", '<option value="picklist">Pick list</option><option value="bill">Bill</option>')}
@@ -901,6 +901,7 @@ async function showImport(id, supplied) {
           <span class="pill" id="top-dsr-pill">DSR: ${esc(parsed.dsrName || "Not selected")}</span>
         </div>
         <div class="picklist-topbar-actions">
+          <a class="btn secondary small" href="/api/imports/${encodeURIComponent(id)}/pdf" target="_blank" rel="noopener">Print PDF</a>
           ${preview ? `<button type="button" class="btn secondary small" id="toggle-pdf-preview">View Original PDF</button>` : ""}
           <button type="submit" form="review-import" class="btn secondary small" id="save-draft-btn">Save Draft</button>
           <button type="button" class="btn finalize-btn small" id="finalize-picklist-btn" ${isFinalized ? "disabled" : ""}>${isFinalized ? "✓ Finalized" : "✓ Finalize & Record to DSR"}</button>
@@ -1312,6 +1313,7 @@ async function showReturns(main) {
       <td class="num">${pendVal > 0 ? `<span style="color:var(--amber);font-weight:700">${money(pendVal)}</span>` : `<span class="muted">${money(0)}</span>`}</td>
       <td>${statusHtml}</td>
       <td><div class="actions">
+        <a class="btn secondary small" href="${isPick ? `/api/imports/${encodeURIComponent(entry.id)}/pdf` : `/api/invoices/${encodeURIComponent(entry.id)}/pdf`}" target="_blank" rel="noopener">Print</a>
         ${canCollect() ? `<button class="btn secondary small" data-bill-return="${key}">Edit / Return</button>` : ""}
         ${canCollect() && !entry.confirmed ? `<button class="btn small" data-bill-confirm="${key}">Confirm</button>` : ""}
         ${canCollect() && entry.confirmed && pendVal > 0 ? `<button class="btn small" data-bill-confirm="${key}">+ Receive</button>` : ""}

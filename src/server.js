@@ -729,20 +729,94 @@ app.post("/api/invoices", requireAuth, requireRole("owner", "admin", "order_book
   const invoice = await createInvoice({ actor: req.session.user, ...input, idempotencyKey: input.idempotencyKey || req.get("idempotency-key") });
   res.status(201).json({ invoice });
 }));
+function fmtPdfMoney(val) {
+  return `Rs ${Number(val || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+function drawScanBillHeader(doc, { badge = "VERIFIED COPY", subtitle = "Distributor Billing & Pick List System", pageWidth = 523 } = {}) {
+  const left = doc.page.margins.left;
+  const top = doc.y;
+  // Branded teal rounded logo badge with bold white "S"
+  doc.save();
+  doc.roundedRect(left, top, 36, 36, 9).fill("#0f766e");
+  doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(20).text("S", left, top + 9, { width: 36, align: "center" });
+  doc.restore();
+  // Wordmark + subtitle
+  doc.fillColor("#0a3330").font("Helvetica-Bold").fontSize(17).text("ScanBill Studio", left + 46, top + 2, { lineBreak: false });
+  doc.fillColor("#647874").font("Helvetica").fontSize(9).text(subtitle, left + 46, top + 22, { lineBreak: false });
+  // Right-aligned pill badge + timestamp
+  const badgeW = 148;
+  const badgeX = left + pageWidth - badgeW;
+  doc.save();
+  doc.roundedRect(badgeX, top + 1, badgeW, 18, 9).fill("#e6f5ef");
+  doc.roundedRect(badgeX, top + 1, badgeW, 18, 9).strokeColor("#9fd7bc").lineWidth(0.75).stroke();
+  doc.fillColor("#0f6b47").font("Helvetica-Bold").fontSize(7.5).text(badge, badgeX, top + 6.5, { width: badgeW, align: "center" });
+  doc.restore();
+  const stamp = new Date().toLocaleString("en-PK", { timeZone: "Asia/Karachi", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  doc.fillColor("#647874").font("Helvetica").fontSize(7.5).text(`Generated: ${stamp}`, badgeX, top + 23, { width: badgeW, align: "right" });
+  // Divider
+  const divY = top + 46;
+  doc.save();
+  doc.moveTo(left, divY).lineTo(left + pageWidth, divY).strokeColor("#0f766e").lineWidth(1.5).stroke();
+  doc.restore();
+  doc.y = divY + 12;
+  doc.fillColor("#132a27").font("Helvetica");
+}
+
 app.get("/api/invoices/:id/pdf", requireAuth, asyncRoute(async (req, res) => {
-  const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id }, include: { shop: true, items: { include: { product: { include: { brand: true } } } }, createdBy: { select: { name: true } } } });
+  const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id }, include: { shop: true, dsr: { select: { name: true } }, items: { include: { product: { include: { brand: true } } } }, createdBy: { select: { name: true } } } });
   if (!invoice || !(await prisma.shop.findFirst({ where: { id: invoice.shopId, ...accessibleShopWhere(req.session.user) } }))) throw httpError(404, "Invoice not found");
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `inline; filename=${invoice.invoiceNo}.pdf`);
-  const doc = new PDFDocument({ size: "A4", margin: 48 });
+  res.setHeader("Content-Disposition", `inline; filename=ScanBill-${invoice.invoiceNo}.pdf`);
+  const doc = new PDFDocument({ size: "A4", margin: 36 });
   doc.pipe(res);
-  doc.fontSize(22).text("ScanBill Studio", { align: "center" }).moveDown(0.3);
-  doc.fontSize(12).text(`Invoice: ${invoice.invoiceNo}`).text(`Date: ${invoice.postedAt.toLocaleDateString("en-PK")}`).text(`Shop: ${invoice.shop.name}`).text(`Contact: ${invoice.shop.ownerName || "—"} ${invoice.shop.phone || ""}`).moveDown();
-  doc.fontSize(10).text("Brand / Product", 48, doc.y, { continued: true }).text("Qty", 295, doc.y, { continued: true }).text("Rate", 350, doc.y, { continued: true }).text("Gross", 430, doc.y);
-  doc.moveTo(48, doc.y + 4).lineTo(547, doc.y + 4).stroke(); doc.moveDown(0.5);
-  for (const item of invoice.items) doc.text(`${item.product.brand.name} / ${item.product.name}`, 48, doc.y, { width: 240, continued: true }).text(String(item.quantity), 295, doc.y, { continued: true }).text(item.unitRate.toFixed(2), 350, doc.y, { continued: true }).text(item.grossAmount.toFixed(2), 430, doc.y);
-  doc.moveDown().fontSize(11).text(`Gross amount: Rs ${invoice.grossAmount.toFixed(2)}`, { align: "right" }).text(`Tax (${invoice.taxPercent.toFixed(2)}%): Rs ${invoice.taxAmount.toFixed(2)}`, { align: "right" }).text(`Discount: Rs ${invoice.discountAmount.toFixed(2)}`, { align: "right" }).fontSize(14).text(`Final amount: Rs ${invoice.netAmount.toFixed(2)}`, { align: "right" }).moveDown();
-  doc.fontSize(9).text("This invoice is a record of posted goods and amounts. Please retain it for your records.", { align: "center" });
+  const left = 36, width = 523;
+  drawScanBillHeader(doc, { badge: "VERIFIED INVOICE", subtitle: "Official Billing Copy", pageWidth: width });
+  // Meta box
+  const boxY = doc.y;
+  doc.save();
+  doc.roundedRect(left, boxY, width, 54, 6).fillAndStroke("#f4faf7", "#cfe3db");
+  doc.restore();
+  doc.font("Helvetica-Bold").fontSize(9).fillColor("#647874").text("INVOICE NO", left + 12, boxY + 10).text("DATE", left + 190, boxY + 10).text("SHOP", left + 310, boxY + 10);
+  doc.font("Helvetica-Bold").fontSize(10.5).fillColor("#132a27").text(invoice.invoiceNo, left + 12, boxY + 23, { width: 170 }).text(invoice.postedAt.toLocaleDateString("en-PK"), left + 190, boxY + 23, { width: 110 }).text(invoice.shop.name, left + 310, boxY + 23, { width: 200 });
+  if (invoice.dsr?.name || invoice.shop.phone) {
+    doc.font("Helvetica").fontSize(8.5).fillColor("#4b635e").text(`DSR: ${invoice.dsr?.name || "—"}   ·   Contact: ${invoice.shop.ownerName || "—"} ${invoice.shop.phone || ""}`, left + 12, boxY + 39, { width: width - 24 });
+  }
+  doc.y = boxY + 68;
+  // Items header
+  const y0 = doc.y;
+  doc.save().rect(left, y0, width, 20).fill("#eef6f2").restore();
+  doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#35524c")
+    .text("Brand / Product", left + 8, y0 + 6, { width: 255 })
+    .text("Qty", left + 270, y0 + 6, { width: 55, align: "right" })
+    .text("Rate (Rs)", left + 335, y0 + 6, { width: 80, align: "right" })
+    .text("Gross (Rs)", left + 425, y0 + 6, { width: 90, align: "right" });
+  doc.y = y0 + 24;
+  for (const item of invoice.items) {
+    if (doc.y > 740) doc.addPage();
+    const ry = doc.y;
+    doc.font("Helvetica").fontSize(9).fillColor("#132a27")
+      .text(`${item.product.brand.name} · ${item.product.name}`, left + 8, ry, { width: 255 })
+      .text(String(item.quantity), left + 270, ry, { width: 55, align: "right" })
+      .text(Number(item.unitRate).toFixed(2), left + 335, ry, { width: 80, align: "right" })
+      .text(Number(item.grossAmount).toFixed(2), left + 425, ry, { width: 90, align: "right" });
+    const nextY = ry + 18;
+    doc.save().moveTo(left, nextY - 2).lineTo(left + width, nextY - 2).strokeColor("#e5eee9").lineWidth(0.5).stroke().restore();
+    doc.y = nextY;
+  }
+  doc.moveDown(0.8);
+  const sumX = left + width - 220;
+  const sumY = doc.y;
+  doc.save().roundedRect(sumX, sumY, 220, 74, 6).fillAndStroke("#f4faf7", "#cfe3db").restore();
+  doc.font("Helvetica").fontSize(9).fillColor("#4b635e")
+    .text("Gross amount:", sumX + 12, sumY + 10).text(fmtPdfMoney(invoice.grossAmount), sumX + 12, sumY + 10, { width: 196, align: "right" })
+    .text(`Tax (${Number(invoice.taxPercent).toFixed(2)}%):`, sumX + 12, sumY + 25).text(fmtPdfMoney(invoice.taxAmount), sumX + 12, sumY + 25, { width: 196, align: "right" })
+    .text("Discount:", sumX + 12, sumY + 40).text(fmtPdfMoney(invoice.discountAmount), sumX + 12, sumY + 40, { width: 196, align: "right" });
+  doc.save().moveTo(sumX + 10, sumY + 53).lineTo(sumX + 210, sumY + 53).strokeColor("#cfe3db").lineWidth(0.75).stroke().restore();
+  doc.font("Helvetica-Bold").fontSize(11).fillColor("#0a3330")
+    .text("Final amount:", sumX + 12, sumY + 57).text(fmtPdfMoney(invoice.netAmount), sumX + 12, sumY + 57, { width: 196, align: "right" });
+  doc.y = sumY + 90;
+  if (invoice.notes) doc.font("Helvetica").fontSize(8.5).fillColor("#647874").text(`Notes: ${invoice.notes}`, left, doc.y, { width });
+  doc.font("Helvetica").fontSize(8).fillColor("#849692").text("ScanBill Studio · Official verified invoice copy", left, 790, { width, align: "center" });
   doc.end();
 }));
 
@@ -1631,6 +1705,217 @@ app.delete("/api/imports/:id", requireAuth, asyncRoute(async (req, res) => {
     await unlink(existing.storagePath).catch(() => {});
   }
   res.json({ message: `Import "${existing.originalName}" deleted.` });
+}));
+
+app.get("/api/imports/:id/pdf", requireAuth, asyncRoute(async (req, res) => {
+  const id = req.params.id;
+  const shopIds = (await prisma.shop.findMany({ where: accessibleShopWhere(req.session.user), select: { id: true } })).map((s) => s.id);
+  const [item, linkedInvoices] = await Promise.all([
+    prisma.documentImport.findUnique({ where: { id } }),
+    prisma.invoice.findMany({
+      where: { shopId: { in: shopIds }, idempotencyKey: { startsWith: `picklist:${id}:` } },
+      include: {
+        shop: { select: { name: true, territory: true } },
+        dsr: { select: { name: true } },
+        returns: { where: { status: "approved" }, include: { items: { include: { product: true } } } },
+        payments: { where: { status: "cleared" } },
+      },
+      orderBy: [{ postedAt: "asc" }, { invoiceNo: "asc" }],
+    }),
+  ]);
+  const canSeeImport = item && canReadImport(req.session.user, item);
+  if (!canSeeImport && !linkedInvoices.length) throw httpError(404, "Pick list not found");
+
+  const parsed = canSeeImport && item.parsedData && typeof item.parsedData === "object" ? item.parsedData : {};
+  const isConfirmed = linkedInvoices.length
+    ? (await prisma.auditLog.count({ where: { action: "picklist.confirmed", entityType: "document_import", entityId: id } })) > 0
+    : false;
+  const picklistNo = String(parsed.picklistNo || (canSeeImport ? item.originalName : "") || "Pick List").trim();
+  const safeFile = picklistNo.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 60) || "pick-list";
+  const dsrName = parsed.dsrName || linkedInvoices.find((i) => i.dsr)?.dsr?.name || "—";
+  const routeName = parsed.route || linkedInvoices.find((i) => i.shop?.territory)?.shop?.territory || "—";
+  const deliveryDate = parsed.deliveryDate || (linkedInvoices[0] ? linkedInvoices[0].postedAt.toLocaleDateString("en-PK") : (canSeeImport ? item.createdAt.toLocaleDateString("en-PK") : "—"));
+  const productRows = Array.isArray(parsed.items) ? parsed.items : [];
+  const invoiceRows = linkedInvoices.length
+    ? linkedInvoices.map((inv, idx) => ({
+        row: idx + 1,
+        invoiceNo: inv.invoiceNo,
+        customerCode: (inv.notes?.match(/Code:\s*([^\s·]+)/i)?.[1]) || "—",
+        customerName: inv.shop.name,
+        salesRoute: inv.shop.territory || routeName,
+        netAmount: Number(inv.netAmount || 0),
+      }))
+    : (Array.isArray(parsed.invoices) ? parsed.invoices.map((r, idx) => ({
+        row: idx + 1,
+        invoiceNo: r.invoiceNo || "—",
+        customerCode: r.customerCode || "—",
+        customerName: r.customerName || "—",
+        salesRoute: r.salesRoute || routeName,
+        netAmount: Number(r.netAmount || 0),
+      })) : []);
+
+  const totalBilled = invoiceRows.reduce((s, r) => s + Number(r.netAmount || 0), 0);
+  const allReturns = linkedInvoices.flatMap((inv) => inv.returns || []);
+  const totalReturned = allReturns.reduce((s, r) => s + Number(r.totalAmount || 0), 0);
+  const totalReceived = linkedInvoices.reduce((s, inv) => s + (inv.payments || []).reduce((p, pay) => p + Number(pay.amount || 0), 0), 0);
+  const finalNet = Math.max(0, totalBilled - totalReturned);
+  const pendingBalance = Math.max(0, finalNet - totalReceived);
+
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename=ScanBill-${safeFile}.pdf`);
+  const doc = new PDFDocument({ size: "A4", margin: 36 });
+  doc.pipe(res);
+  const left = 36, width = 523;
+  const badge = isConfirmed ? "CONFIRMED PICK LIST" : "ADJUSTED PICK LIST";
+  drawScanBillHeader(doc, { badge, subtitle: "Verified & Adjusted Delivery Copy", pageWidth: width });
+
+  // Title + Metadata box
+  doc.font("Helvetica-Bold").fontSize(13).fillColor("#0a3330").text(`Pick List: ${picklistNo}`, left, doc.y);
+  doc.moveDown(0.35);
+  const boxY = doc.y;
+  const boxH = 56;
+  doc.save().roundedRect(left, boxY, width, boxH, 6).fillAndStroke("#f4faf7", "#cfe3db").restore();
+  doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#647874")
+    .text("ASSIGNED DSR", left + 12, boxY + 9)
+    .text("DELIVERY DATE", left + 155, boxY + 9)
+    .text("ROUTE", left + 275, boxY + 9)
+    .text("VAN / WAREHOUSE", left + 385, boxY + 9);
+  doc.font("Helvetica-Bold").fontSize(9.5).fillColor("#132a27")
+    .text(dsrName, left + 12, boxY + 20, { width: 135 })
+    .text(String(deliveryDate), left + 155, boxY + 20, { width: 110 })
+    .text(String(routeName), left + 275, boxY + 20, { width: 100 })
+    .text([parsed.van, parsed.warehouse].filter(Boolean).join(" · ") || "—", left + 385, boxY + 20, { width: 128 });
+  doc.font("Helvetica").fontSize(8).fillColor("#4b635e")
+    .text(`Company: ${parsed.companyName || "—"}   ·   Delivery Person: ${parsed.deliveryPerson || "—"}   ·   Shops: ${invoiceRows.length}`, left + 12, boxY + 39, { width: width - 24 });
+  doc.y = boxY + boxH + 14;
+
+  const ensureSpace = (needed = 28) => {
+    if (doc.y + needed > 765) {
+      doc.addPage();
+      drawScanBillHeader(doc, { badge, subtitle: `${picklistNo} (continued)`, pageWidth: width });
+    }
+  };
+
+  // Product Summary table
+  if (productRows.length > 0) {
+    ensureSpace(50);
+    doc.font("Helvetica-Bold").fontSize(10.5).fillColor("#0a3330").text("Product Summary", left, doc.y);
+    doc.moveDown(0.3);
+    const py = doc.y;
+    doc.save().rect(left, py, width, 19).fill("#eef6f2").restore();
+    doc.font("Helvetica-Bold").fontSize(8).fillColor("#35524c")
+      .text("No", left + 6, py + 5.5, { width: 24 })
+      .text("Code", left + 32, py + 5.5, { width: 62 })
+      .text("Product Description", left + 98, py + 5.5, { width: 210 })
+      .text("Qty (CS / PC)", left + 312, py + 5.5, { width: 78, align: "right" })
+      .text("Gross (Rs)", left + 396, py + 5.5, { width: 70, align: "right" })
+      .text("Weight", left + 470, py + 5.5, { width: 47, align: "right" });
+    doc.y = py + 22;
+    let sumCs = 0, sumPc = 0, sumGross = 0, sumWt = 0;
+    productRows.forEach((p, idx) => {
+      ensureSpace(18);
+      const cs = Number(p.cartons || 0), pc = Number(p.pieces || 0), gr = Number(p.grossAmount || 0), wt = Number(p.weight || 0);
+      sumCs += cs; sumPc += pc; sumGross += gr; sumWt += wt;
+      const ry = doc.y;
+      doc.font("Helvetica").fontSize(8.2).fillColor("#132a27")
+        .text(String(idx + 1), left + 6, ry, { width: 24 })
+        .text(String(p.productCode || "—"), left + 32, ry, { width: 62 })
+        .text(String(p.productName || "—").slice(0, 46), left + 98, ry, { width: 210 })
+        .text(`${cs}CS ${pc}PC`, left + 312, ry, { width: 78, align: "right" })
+        .text(gr.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 396, ry, { width: 70, align: "right" })
+        .text(wt.toFixed(2), left + 470, ry, { width: 47, align: "right" });
+      doc.save().moveTo(left, ry + 13).lineTo(left + width, ry + 13).strokeColor("#e8efec").lineWidth(0.5).stroke().restore();
+      doc.y = ry + 16;
+    });
+    const ty = doc.y;
+    doc.save().rect(left, ty, width, 18).fill("#f4faf7").restore();
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0a3330")
+      .text("Total", left + 98, ty + 5, { width: 210 })
+      .text(`${sumCs}CS ${sumPc}PC`, left + 312, ty + 5, { width: 78, align: "right" })
+      .text(sumGross.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 396, ty + 5, { width: 70, align: "right" })
+      .text(sumWt.toFixed(2), left + 470, ty + 5, { width: 47, align: "right" });
+    doc.y = ty + 28;
+  }
+
+  // Customer Invoices / Shops table
+  if (invoiceRows.length > 0) {
+    ensureSpace(50);
+    doc.font("Helvetica-Bold").fontSize(10.5).fillColor("#0a3330").text("Customer Invoices / Shops", left, doc.y);
+    doc.moveDown(0.3);
+    const iy = doc.y;
+    doc.save().rect(left, iy, width, 19).fill("#eef6f2").restore();
+    doc.font("Helvetica-Bold").fontSize(8).fillColor("#35524c")
+      .text("No", left + 6, iy + 5.5, { width: 24 })
+      .text("Invoice", left + 32, iy + 5.5, { width: 88 })
+      .text("Cust. Code", left + 124, iy + 5.5, { width: 74 })
+      .text("Customer Name", left + 202, iy + 5.5, { width: 170 })
+      .text("Route", left + 376, iy + 5.5, { width: 64 })
+      .text("Net Payable", left + 444, iy + 5.5, { width: 73, align: "right" });
+    doc.y = iy + 22;
+    invoiceRows.forEach((inv, idx) => {
+      ensureSpace(18);
+      const ry = doc.y;
+      doc.font("Helvetica").fontSize(8.2).fillColor("#132a27")
+        .text(String(idx + 1), left + 6, ry, { width: 24 })
+        .text(String(inv.invoiceNo || "—"), left + 32, ry, { width: 88 })
+        .text(String(inv.customerCode || "—"), left + 124, ry, { width: 74 })
+        .text(String(inv.customerName || "—").slice(0, 36), left + 202, ry, { width: 170 })
+        .text(String(inv.salesRoute || "—").slice(0, 12), left + 376, ry, { width: 64 })
+        .text(Number(inv.netAmount || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), left + 444, ry, { width: 73, align: "right" });
+      doc.save().moveTo(left, ry + 13).lineTo(left + width, ry + 13).strokeColor("#e8efec").lineWidth(0.5).stroke().restore();
+      doc.y = ry + 16;
+    });
+    const ity = doc.y;
+    doc.save().rect(left, ity, width, 18).fill("#f4faf7").restore();
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0a3330")
+      .text(`Total (${invoiceRows.length} shops)`, left + 202, ity + 5, { width: 230 })
+      .text(fmtPdfMoney(totalBilled), left + 422, ity + 5, { width: 95, align: "right" });
+    doc.y = ity + 28;
+  }
+
+  // Returns & Settlement Summary (when finalized invoices exist or returns recorded)
+  if (linkedInvoices.length > 0) {
+    ensureSpace(110);
+    const boxW = 240;
+    const sx = left + width - boxW;
+    const sy = doc.y;
+    const returnedItemsList = allReturns.flatMap((r) => (r.items || []).map((ri) => `${ri.product?.name || "Item"} × ${ri.quantity} (${fmtPdfMoney(ri.amount)})`));
+    if (returnedItemsList.length > 0) {
+      doc.font("Helvetica-Bold").fontSize(9).fillColor("#0a3330").text("Returned Items", left, sy);
+      let ry = sy + 14;
+      doc.font("Helvetica").fontSize(8).fillColor("#4b635e");
+      for (const line of returnedItemsList.slice(0, 8)) {
+        doc.text(`• ${line}`, left, ry, { width: width - boxW - 18 });
+        ry += 12;
+      }
+    }
+    doc.save().roundedRect(sx, sy, boxW, 88, 6).fillAndStroke("#f4faf7", "#cfe3db").restore();
+    doc.font("Helvetica").fontSize(8.8).fillColor("#4b635e")
+      .text("Billed total:", sx + 12, sy + 10).text(fmtPdfMoney(totalBilled), sx + 12, sy + 10, { width: boxW - 24, align: "right" })
+      .text("Returned:", sx + 12, sy + 24).fillColor(totalReturned > 0 ? "#b9382e" : "#4b635e").text(totalReturned > 0 ? `- ${fmtPdfMoney(totalReturned)}` : "Rs 0.00", sx + 12, sy + 24, { width: boxW - 24, align: "right" })
+      .fillColor("#0a3330").font("Helvetica-Bold").fontSize(9.5)
+      .text("Final Net Sale:", sx + 12, sy + 40).text(fmtPdfMoney(finalNet), sx + 12, sy + 40, { width: boxW - 24, align: "right" });
+    doc.save().moveTo(sx + 10, sy + 54).lineTo(sx + boxW - 10, sy + 54).strokeColor("#cfe3db").lineWidth(0.75).stroke().restore();
+    doc.font("Helvetica").fontSize(8.8).fillColor("#0f6b47")
+      .text("Received:", sx + 12, sy + 58).text(fmtPdfMoney(totalReceived), sx + 12, sy + 58, { width: boxW - 24, align: "right" })
+      .font("Helvetica-Bold").fillColor(pendingBalance > 0 ? "#9a6510" : "#0f6b47")
+      .text("Pending Balance:", sx + 12, sy + 72).text(fmtPdfMoney(pendingBalance), sx + 12, sy + 72, { width: boxW - 24, align: "right" });
+    doc.y = Math.max(doc.y, sy + 104);
+  }
+
+  // Signature footer
+  ensureSpace(64);
+  const sigY = Math.max(doc.y + 18, 720);
+  doc.save()
+    .moveTo(left, sigY).lineTo(left + 160, sigY).strokeColor("#132a27").lineWidth(0.8).stroke()
+    .moveTo(left + width - 160, sigY).lineTo(left + width, sigY).stroke()
+    .restore();
+  doc.font("Helvetica").fontSize(8.2).fillColor("#4b635e")
+    .text("Issued by (Stamp & Sign)", left, sigY + 5, { width: 160 })
+    .text("Received by (Sign & Date)", left + width - 160, sigY + 5, { width: 160, align: "right" });
+  doc.font("Helvetica").fontSize(7.5).fillColor("#849692")
+    .text("Generated by ScanBill Studio · Adjusted copy for verification & records", left, sigY + 28, { width, align: "center" });
+  doc.end();
 }));
 
 async function reportData(req) {
