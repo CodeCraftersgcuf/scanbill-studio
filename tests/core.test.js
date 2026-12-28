@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { calculateCashTotal, calculateInvoice, decimalString } from "../src/core/money.js";
 import { parseBillText } from "../src/core/ocr.js";
 import { PDF_CATALOG_META, PDF_MASTER_CATALOG } from "../src/core/pdfCatalog.js";
+import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_KEYS, piecesToCartonsPieces, stockStatus } from "../src/core/inventory.js";
 
 test("invoice totals use integer-cent rounding and place tax on gross", () => {
   const result = calculateInvoice([
@@ -122,5 +123,19 @@ test("PDF master catalog contains all 33 SKUs matching invoice NWB000099287 tota
   for (const row of PDF_MASTER_CATALOG) {
     assert.equal(row.cartonRate, (Number(row.pieceRate) * row.piecesPerCarton).toFixed(2));
   }
+});
+
+test("inventory helpers convert positive, zero, and negative piece counts cleanly", () => {
+  assert.deepEqual(piecesToCartonsPieces(0, 12), { cartons: 0, loosePieces: 0 });
+  assert.deepEqual(piecesToCartonsPieces(29, 12), { cartons: 2, loosePieces: 5 });
+  assert.deepEqual(piecesToCartonsPieces(-29, 12), { cartons: -2, loosePieces: -5 });
+  assert.deepEqual(piecesToCartonsPieces(-5, 12), { cartons: 0, loosePieces: -5 });
+  assert.equal(stockStatus(-1, 10), "negative");
+  assert.equal(stockStatus(0, 10), "out");
+  assert.equal(stockStatus(10, 10), "low");
+  assert.equal(stockStatus(11, 10), "in_stock");
+  assert.equal(stockStatus(5, 0), "in_stock");
+  assert.equal(EXPENSE_CATEGORIES.length, EXPENSE_CATEGORY_KEYS.length);
+  assert.ok(EXPENSE_CATEGORY_KEYS.includes("fuel"));
 });
 

@@ -63,6 +63,9 @@ model User {
   returnsReviewed  ReturnRecord[]      @relation("ReturnReviewedBy")
   paymentsReviewed Payment[]           @relation("PaymentReviewedBy")
   pickLists        PickList[]
+  stockMovements   StockMovement[]
+  expensesCreated  Expense[]           @relation("ExpenseCreatedBy")
+  expensesAsDsr    Expense[]           @relation("ExpenseDsr")
 }
 
 model DsrProfile {
@@ -125,6 +128,8 @@ model Product {
   unit            String          @default("piece")
   piecesPerCarton Int             @default(1)
   netWeight       Decimal?        @db.Decimal(10, 4)
+  stockQty        Int             @default(0)
+  reorderLevel    Int             @default(0)
   active          Boolean         @default(true)
   brand           Brand           @relation(fields: [brandId], references: [id], onDelete: Restrict)
   rates           ProductRate[]
@@ -133,6 +138,7 @@ model Product {
   invoiceItems    InvoiceItem[]
   returnItems     ReturnItem[]
   pickListItems   PickListItem[]
+  stockMovements  StockMovement[]
   createdAt       DateTime        @default(now())
 
   @@index([brandId, active])
@@ -417,4 +423,43 @@ model AuditLog {
 
   @@index([createdAt])
   @@index([entityType, entityId])
+}
+
+model StockMovement {
+  id            String   @id @default(cuid())
+  productId     String
+  type          String
+  quantityDelta Int
+  balanceAfter  Int
+  unitCost      Decimal  @default(0) @db.Decimal(14, 4)
+  referenceType String?
+  referenceId   String?
+  note          String?
+  createdById   String?
+  occurredAt    DateTime @default(now())
+  createdAt     DateTime @default(now())
+  product       Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdBy     User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([productId, occurredAt])
+  @@index([type, occurredAt])
+  @@index([referenceType, referenceId])
+}
+
+model Expense {
+  id            String   @id @default(cuid())
+  expenseDate   DateTime @default(now())
+  category      String
+  description   String
+  amount        Decimal  @db.Decimal(14, 2)
+  paymentMethod String   @default("cash")
+  dsrId         String?
+  createdById   String
+  createdAt     DateTime @default(now())
+  dsr           User?    @relation("ExpenseDsr", fields: [dsrId], references: [id], onDelete: SetNull)
+  createdBy     User     @relation("ExpenseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([expenseDate])
+  @@index([category, expenseDate])
+  @@index([dsrId, expenseDate])
 }

@@ -17,6 +17,7 @@ import { z } from "zod";
 import { calculateCashTotal, calculateInvoice, decimalString } from "./core/money.js";
 import { extractText, parseBillText, parsePickListText, sha256File } from "./core/ocr.js";
 import { PDF_CATALOG_META, PDF_MASTER_CATALOG } from "./core/pdfCatalog.js";
+import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_KEYS, piecesToCartonsPieces, stockStatus } from "./core/inventory.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const app = express();
@@ -125,6 +126,30 @@ function randomKey() { return randomBytes(18).toString("hex"); }
 async function audit(db, actorId, action, entityType, entityId = null, metadata = {}) {
   await db.auditLog.create({ data: { actorId, action, entityType, entityId, metadata } });
 }
+async function recordStockMovement(tx, { productId, type, quantityDelta, unitCost = 0, referenceType = null, referenceId = null, note = null, createdById = null, occurredAt = new Date() }) {
+  const delta = Math.trunc(Number(quantityDelta || 0));
+  if (!productId || !Number.isSafeInteger(delta) || delta === 0) return null;
+  const updated = await tx.product.update({
+    where: { id: productId },
+    data: { stockQty: { increment: delta } },
+    select: { id: true, stockQty: true },
+  });
+  const costVal = unitCost instanceof Prisma.Decimal ? unitCost : new Prisma.Decimal(Number(unitCost || 0).toFixed(4));
+  return tx.stockMovement.create({
+    data: {
+      productId,
+      type,
+      quantityDelta: delta,
+      balanceAfter: updated.stockQty,
+      unitCost: costVal,
+      referenceType,
+      referenceId,
+      note: note ? String(note).slice(0, 300) : null,
+      createdById,
+      occurredAt,
+    },
+  });
+}
 function accessibleShopWhere(user) {
   if (["owner", "admin", "cashier"].includes(user.role)) return {};
   if (user.role === "dsr") return { assignedDsrId: user.id };
@@ -214,17 +239,42 @@ app.get("/api/dashboard", requireAuth, asyncRoute(async (req, res) => {
   const pendingPayments = await prisma.payment.aggregate({ where: { shopId: { in: scopedShopIds }, status: { in: ["pending", "under_review"] } }, _sum: { amount: true }, _count: { _all: true } });
   const orders = await prisma.order.groupBy({ by: ["status"], where: { shopId: { in: scopedShopIds }, createdAt: { gte: from, lte: to } }, _count: { _all: true }, _sum: { bookedValue: true } });
   const ledgerRows = await prisma.shopLedger.aggregate({ where: { shopId: { in: scopedShopIds } }, _sum: { debit: true, credit: true } });
+  const [expensesAgg, invProducts] = await Promise.all([
+    prisma.expense.aggregate({ where: { expenseDate: { gte: from, lte: to } }, _sum: { amount: true }, _count: { _all: true } }),
+    prisma.product.findMany({
+      where: { active: true },
+      select: { stockQty: true, reorderLevel: true, rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1, select: { pieceRate: true } } },
+    }),
+  ]);
   const sum = (items, key) => items.reduce((value, item) => value.plus(item[key]), new Prisma.Decimal(0)).toFixed(2);
   const totalInvoiced = sum(invoices, "netAmount");
   const totalReturns = new Prisma.Decimal(approvedReturns._sum.totalAmount || 0);
   const totalSales = Prisma.Decimal.max(0, new Prisma.Decimal(totalInvoiced).minus(totalReturns)).toFixed(2);
+  const totalExpenses = new Prisma.Decimal(expensesAgg._sum.amount || 0);
+  const collectedDec = new Prisma.Decimal(cleared._sum.amount || 0);
+  const netCash = collectedDec.minus(totalExpenses);
+  let inventoryValue = new Prisma.Decimal(0);
+  let totalStockPieces = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
+  for (const prod of invProducts) {
+    const qty = Number(prod.stockQty || 0);
+    const rate = new Prisma.Decimal(prod.rates?.[0]?.pieceRate || 0);
+    if (qty > 0) inventoryValue = inventoryValue.plus(rate.mul(qty));
+    totalStockPieces += qty;
+    const st = stockStatus(qty, prod.reorderLevel);
+    if (st === "low") lowStockCount += 1;
+    if (st === "out" || st === "negative") outOfStockCount += 1;
+  }
   const orderRows = Object.fromEntries(orders.map((item) => [item.status, { count: item._count._all, bookedValue: String(item._sum.bookedValue || 0) }]));
   const totalOutstanding = new Prisma.Decimal(ledgerRows._sum.debit || 0).minus(ledgerRows._sum.credit || 0);
   res.json({
     from: from.toISOString(), to: to.toISOString(), totalSales, totalInvoiced, totalReturns: totalReturns.toFixed(2), invoiceCount: invoices.length,
     bookedOrderValue: Object.values(orderRows).reduce((v, item) => v.plus(item.bookedValue), new Prisma.Decimal(0)).toFixed(2),
-    orders: orderRows, cashAndOnlineCollected: String(cleared._sum.amount || 0), unverifiedPayments: { count: pendingPayments._count._all, amount: String(pendingPayments._sum.amount || 0) },
+    orders: orderRows, cashAndOnlineCollected: collectedDec.toFixed(2), unverifiedPayments: { count: pendingPayments._count._all, amount: String(pendingPayments._sum.amount || 0) },
     totalOutstanding: totalOutstanding.toFixed(2), shopCount: scopedShopIds.length,
+    totalExpenses: totalExpenses.toFixed(2), expenseCount: expensesAgg._count._all, netCash: netCash.toFixed(2),
+    inventoryValue: inventoryValue.toFixed(2), totalStockPieces, lowStockCount, outOfStockCount,
   });
 }));
 
@@ -769,6 +819,19 @@ async function createInvoice({ actor, shopId, customShop, lines, taxPercent, dis
     const invoiceNo = `SB-${new Date().toISOString().slice(2, 10).replaceAll("-", "")}-${randomBytes(3).toString("hex").toUpperCase()}`;
     const invoice = await tx.invoice.create({ data: { invoiceNo, idempotencyKey: key, shopId: shop.id, orderId: orderId || undefined, dsrId: actor.role === "dsr" ? actor.id : undefined, orderBookerId: actor.role === "order_booker" ? actor.id : shop.orderBookerId || undefined, createdById: actor.id, grossAmount: amount(totals.grossAmount), taxPercent: amount(taxPercent || "0", "tax percentage"), taxAmount: amount(totals.taxAmount), discountAmount: amount(totals.discountAmount), netAmount: amount(totals.netAmount), notes: optionalText(notes, 500), items: { create: invoiceLines.map((line, index) => ({ productId: line.product.id, schemeId: line.schemeId, quantity: line.quantity, cartons: line.cartons, pieces: line.pieces, freePieces: line.freePieces, unitRate: line.rate, grossAmount: amount(totals.lineTotals[index].grossAmount), discountAmount: amount(totals.lineTotals[index].discountAmount), schemeEnabled: line.schemeEnabled })) } }, include: { items: { include: { product: { include: { brand: true } } } }, shop: true } });
     await tx.shopLedger.create({ data: { shopId: shop.id, referenceType: "invoice", referenceId: invoice.id, description: `Invoice ${invoice.invoiceNo}`, debit: invoice.netAmount } });
+    for (const line of invoiceLines) {
+      await recordStockMovement(tx, {
+        productId: line.product.id,
+        type: "sale",
+        quantityDelta: -(line.quantity + line.freePieces),
+        unitCost: line.rate,
+        referenceType: "invoice",
+        referenceId: invoice.id,
+        note: `Invoice ${invoice.invoiceNo} · ${shop.name}`,
+        createdById: actor.id,
+        occurredAt: invoice.postedAt,
+      });
+    }
     if (orderId) {
       const order = await tx.order.findFirst({ where: { id: orderId, shopId: shop.id, status: { in: ["pending", "picked"] } } });
       if (!order) throw httpError(409, "Order is not available for invoicing");
@@ -811,7 +874,7 @@ app.patch("/api/invoices/:id", requireAuth, requireRole("owner", "admin"), async
   res.json({ invoice: updated });
 }));
 app.delete("/api/invoices/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
-  const existing = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+  const existing = await prisma.invoice.findUnique({ where: { id: req.params.id }, include: { items: true } });
   if (!existing) throw httpError(404, "Invoice not found");
   const [clearedPayments, approvedReturns] = await Promise.all([
     prisma.payment.count({ where: { invoiceId: existing.id, status: "cleared" } }),
@@ -819,6 +882,18 @@ app.delete("/api/invoices/:id", requireAuth, requireRole("owner", "admin"), asyn
   ]);
   if (clearedPayments > 0 || approvedReturns > 0) throw httpError(409, "Cannot delete an invoice with cleared payments or approved returns. Remove or reverse those first.");
   await prisma.$transaction(async (tx) => {
+    for (const item of existing.items) {
+      await recordStockMovement(tx, {
+        productId: item.productId,
+        type: "adjustment",
+        quantityDelta: item.quantity + item.freePieces,
+        unitCost: item.unitRate,
+        referenceType: "invoice_delete",
+        referenceId: existing.id,
+        note: `Reversed deleted invoice ${existing.invoiceNo}`,
+        createdById: req.session.user.id,
+      });
+    }
     await tx.shopLedger.deleteMany({ where: { shopId: existing.shopId, referenceType: "invoice", referenceId: existing.id } });
     await tx.invoiceItem.deleteMany({ where: { invoiceId: existing.id } });
     await tx.invoice.delete({ where: { id: existing.id } });
@@ -1046,10 +1121,25 @@ app.post("/api/returns", requireAuth, requireRole("owner", "admin", "cashier", "
 app.patch("/api/returns/:id/review", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
   const input = z.object({ status: z.enum(["approved", "rejected"]) }).parse(req.body);
   const record = await prisma.$transaction(async (tx) => {
-    const existing = await tx.returnRecord.findUnique({ where: { id: req.params.id } });
+    const existing = await tx.returnRecord.findUnique({ where: { id: req.params.id }, include: { items: true } });
     if (!existing || existing.status !== "pending") throw httpError(409, "Return is not awaiting review");
     const updated = await tx.returnRecord.update({ where: { id: existing.id }, data: { status: input.status, reviewedById: req.session.user.id, reviewedAt: new Date() } });
-    if (input.status === "approved") await tx.shopLedger.create({ data: { shopId: existing.shopId, referenceType: "return", referenceId: existing.id, description: "Approved sales return", credit: existing.totalAmount } });
+    if (input.status === "approved") {
+      await tx.shopLedger.create({ data: { shopId: existing.shopId, referenceType: "return", referenceId: existing.id, description: "Approved sales return", credit: existing.totalAmount } });
+      for (const item of existing.items) {
+        const unitCost = item.quantity > 0 ? new Prisma.Decimal(item.amount).div(item.quantity).toDecimalPlaces(4) : new Prisma.Decimal(0);
+        await recordStockMovement(tx, {
+          productId: item.productId,
+          type: "return_in",
+          quantityDelta: item.quantity,
+          unitCost,
+          referenceType: "return",
+          referenceId: existing.id,
+          note: `Approved return: ${existing.reason}`,
+          createdById: req.session.user.id,
+        });
+      }
+    }
     await audit(tx, req.session.user.id, "return.reviewed", "return", existing.id, { status: input.status });
     return updated;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
@@ -1087,11 +1177,22 @@ app.patch("/api/returns/:id", requireAuth, requireRole("owner", "admin"), asyncR
   res.json({ return: record });
 }));
 app.delete("/api/returns/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
-  const existing = await prisma.returnRecord.findUnique({ where: { id: req.params.id } });
+  const existing = await prisma.returnRecord.findUnique({ where: { id: req.params.id }, include: { items: true } });
   if (!existing) throw httpError(404, "Return not found");
   await prisma.$transaction(async (tx) => {
     if (existing.status === "approved") {
       await tx.shopLedger.deleteMany({ where: { shopId: existing.shopId, referenceType: "return", referenceId: existing.id } });
+      for (const item of existing.items) {
+        await recordStockMovement(tx, {
+          productId: item.productId,
+          type: "adjustment",
+          quantityDelta: -item.quantity,
+          referenceType: "return_delete",
+          referenceId: existing.id,
+          note: "Reversed deleted approved return",
+          createdById: req.session.user.id,
+        });
+      }
     }
     await tx.returnRecord.delete({ where: { id: existing.id } });
     await audit(tx, req.session.user.id, "return.deleted", "return", existing.id, { totalAmount: existing.totalAmount.toString(), status: existing.status });
@@ -1446,6 +1547,20 @@ app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRol
             occurredAt: invoice.postedAt,
           },
         });
+        for (const rItem of items) {
+          const unitCost = rItem.quantity > 0 ? new Prisma.Decimal(rItem.amount).div(rItem.quantity).toDecimalPlaces(4) : new Prisma.Decimal(0);
+          await recordStockMovement(tx, {
+            productId: rItem.productId,
+            type: "return_in",
+            quantityDelta: rItem.quantity,
+            unitCost,
+            referenceType: "return",
+            referenceId: createdReturn.id,
+            note: `Pick list return · ${invoice.invoiceNo}`,
+            createdById: actor.id,
+            occurredAt: invoice.postedAt,
+          });
+        }
       }
     }
     const totalReturned = prevReturned.plus(newReturnTotal);
@@ -1553,6 +1668,20 @@ app.post("/api/invoices/:id/confirm-sale", requireAuth, requireRole("owner", "ad
           occurredAt: invoice.postedAt,
         },
       });
+      for (const rItem of validated) {
+        const unitCost = rItem.quantity > 0 ? new Prisma.Decimal(rItem.amount).div(rItem.quantity).toDecimalPlaces(4) : new Prisma.Decimal(0);
+        await recordStockMovement(tx, {
+          productId: rItem.productId,
+          type: "return_in",
+          quantityDelta: rItem.quantity,
+          unitCost,
+          referenceType: "return",
+          referenceId: createdReturn.id,
+          note: `Return · ${invoice.invoiceNo}`,
+          createdById: actor.id,
+          occurredAt: invoice.postedAt,
+        });
+      }
     }
     const totalReturned = prevReturned.plus(newReturnTotal);
     const confirmedNetAmount = Prisma.Decimal.max(0, invoice.netAmount.minus(totalReturned));
@@ -1753,12 +1882,18 @@ app.post("/api/imports/:id/finalize", requireAuth, requireRole("owner", "admin",
     let invoicesSkipped = 0;
     let totalNet = new Prisma.Decimal(0);
     const seenShopIds = new Set();
+    const existingPickStockCount = await tx.stockMovement.count({
+      where: { referenceType: "picklist", referenceId: existing.id, type: "picklist_out" },
+    });
     for (const item of items) {
       const productName = String(item?.productName || "").trim();
       const productCode = String(item?.productCode || "").trim();
       if (!productName || !productCode) continue;
-      const existingProduct = await tx.product.findUnique({ where: { sku: productCode } });
-      if (!existingProduct) {
+      let matchedProduct = await tx.product.findUnique({
+        where: { sku: productCode },
+        include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+      });
+      if (!matchedProduct) {
         const brandName = inferBrandName(productName);
         const brand = await tx.brand.upsert({ where: { name: brandName }, create: { name: brandName }, update: {} });
         const createdProduct = await tx.product.create({ data: { brandId: brand.id, sku: productCode.slice(0, 60), name: productName.slice(0, 160), unit: "piece", piecesPerCarton: 1 } });
@@ -1769,7 +1904,27 @@ app.post("/api/imports/:id/finalize", requireAuth, requireRole("owner", "admin",
           ? new Prisma.Decimal(savedNetRate.toFixed(4))
           : (qty > 0 && grossDec.greaterThan(0) ? grossDec.div(qty).toDecimalPlaces(4) : new Prisma.Decimal(0));
         await tx.productRate.create({ data: { productId: createdProduct.id, effectiveAt: deliveryDate, cartonRate: new Prisma.Decimal(0), pieceRate } });
+        matchedProduct = { ...createdProduct, rates: [{ pieceRate }] };
         productsCreated += 1;
+      }
+      if (existingPickStockCount === 0 && matchedProduct) {
+        const cs = Math.max(0, Math.trunc(Number(item.cartons || 0)));
+        const pc = Math.max(0, Math.trunc(Number(item.pieces || 0)));
+        const totalOut = cs * Number(matchedProduct.piecesPerCarton || 1) + pc;
+        const unitCost = Number(item.netRate || 0) > 0 ? Number(item.netRate) : Number(matchedProduct.rates?.[0]?.pieceRate || 0);
+        if (totalOut > 0) {
+          await recordStockMovement(tx, {
+            productId: matchedProduct.id,
+            type: "picklist_out",
+            quantityDelta: -totalOut,
+            unitCost,
+            referenceType: "picklist",
+            referenceId: existing.id,
+            note: `Pick list ${picklistLabel} · DSR ${dsr.name}`,
+            createdById: req.session.user.id,
+            occurredAt: deliveryDate,
+          });
+        }
       }
     }
     for (let idx = 0; idx < validInvoices.length; idx += 1) {
@@ -2551,6 +2706,432 @@ app.get("/api/reports/export.pdf", requireAuth, asyncRoute(async (req, res) => {
   }
   drawRow(tableData.totals, y + 2, { total: true });
   doc.end();
+}));
+
+async function buildInventoryOverview() {
+  const [products, movements] = await Promise.all([
+    prisma.product.findMany({
+      where: { active: true },
+      include: {
+        brand: true,
+        rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 },
+      },
+      orderBy: [{ brand: { name: "asc" } }, { name: "asc" }],
+    }),
+    prisma.stockMovement.findMany({
+      include: {
+        product: { select: { id: true, sku: true, name: true, brand: { select: { name: true } } } },
+        createdBy: { select: { name: true } },
+      },
+      orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+      take: 150,
+    }),
+  ]);
+  let totalValue = new Prisma.Decimal(0);
+  let totalPieces = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
+  let negativeStockCount = 0;
+  const items = products.map((p) => {
+    const stockQty = Number(p.stockQty || 0);
+    const reorderLevel = Number(p.reorderLevel || 0);
+    const pcsPerCs = Number(p.piecesPerCarton || 1);
+    const netRate = new Prisma.Decimal(p.rates?.[0]?.pieceRate || 0);
+    const stockValue = stockQty > 0 ? netRate.mul(stockQty) : new Prisma.Decimal(0);
+    const { cartons, loosePieces } = piecesToCartonsPieces(stockQty, pcsPerCs);
+    const status = stockStatus(stockQty, reorderLevel);
+    totalValue = totalValue.plus(stockValue);
+    totalPieces += stockQty;
+    if (status === "low") lowStockCount += 1;
+    if (status === "out") outOfStockCount += 1;
+    if (status === "negative") negativeStockCount += 1;
+    return {
+      id: p.id,
+      sku: p.sku,
+      brand: p.brand.name,
+      name: p.name,
+      piecesPerCarton: pcsPerCs,
+      stockQty,
+      reorderLevel,
+      cartons,
+      loosePieces,
+      netRate: netRate.toFixed(2),
+      stockValue: stockValue.toFixed(2),
+      status,
+    };
+  });
+  return {
+    summary: {
+      skuCount: items.length,
+      totalPieces,
+      totalValue: totalValue.toFixed(2),
+      lowStockCount,
+      outOfStockCount,
+      negativeStockCount,
+    },
+    items,
+    movements: movements.map((m) => ({
+      id: m.id,
+      productId: m.productId,
+      sku: m.product.sku,
+      brand: m.product.brand.name,
+      productName: m.product.name,
+      type: m.type,
+      quantityDelta: m.quantityDelta,
+      balanceAfter: m.balanceAfter,
+      unitCost: new Prisma.Decimal(m.unitCost || 0).toFixed(2),
+      referenceType: m.referenceType,
+      referenceId: m.referenceId,
+      note: m.note,
+      actor: m.createdBy?.name || "System",
+      occurredAt: m.occurredAt,
+    })),
+  };
+}
+
+app.get("/api/inventory", requireAuth, asyncRoute(async (_req, res) => {
+  res.json(await buildInventoryOverview());
+}));
+
+app.get("/api/inventory/export.csv", requireAuth, asyncRoute(async (_req, res) => {
+  const overview = await buildInventoryOverview();
+  const headers = ["SKU", "Brand", "Product", "Pcs/CS", "Cartons", "Loose PC", "Total PC", "Reorder Level", "Net PC", "Stock Value", "Status"];
+  const rows = overview.items.map((r) => [r.sku, r.brand, r.name, r.piecesPerCarton, r.cartons, r.loosePieces, r.stockQty, r.reorderLevel, r.netRate, r.stockValue, r.status]);
+  const totals = ["Total", "", `${overview.summary.skuCount} SKUs`, "", "", "", overview.summary.totalPieces, "", "", overview.summary.totalValue, ""];
+  const lines = [headers, ...rows, totals];
+  res.type("text/csv").setHeader("Content-Disposition", `attachment; filename=scanbill-inventory-${pakistanDateString()}.csv`).send(lines.map((row) => row.map(csvCell).join(",")).join("\r\n"));
+}));
+
+app.get("/api/inventory/export.pdf", requireAuth, asyncRoute(async (_req, res) => {
+  const overview = await buildInventoryOverview();
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename=scanbill-inventory-${pakistanDateString()}.pdf`);
+  const doc = new PDFDocument({ size: "A4", margin: 36, layout: "landscape" });
+  doc.pipe(res);
+  const left = 36;
+  const pageWidth = doc.page.width - 72;
+  const dateLabel = pakistanDateString();
+  drawScanBillHeader(doc, { badge: "INVENTORY REPORT", subtitle: `Stock Valuation · ${dateLabel}`, pageWidth });
+  const headers = ["SKU", "Brand", "Product", "CS / PC", "Total PC", "Reorder", "Net PC", "Stock Value", "Status"];
+  const colW = [72, 74, 215, 74, 62, 58, 66, 86, 63];
+  const drawRow = (cells, y, { header = false, total = false } = {}) => {
+    if (header) doc.save().rect(left, y, pageWidth, 20).fill("#eef6f2").restore();
+    if (total) doc.save().rect(left, y, pageWidth, 20).fill("#f4faf7").restore();
+    doc.font(header || total ? "Helvetica-Bold" : "Helvetica").fontSize(header ? 7.8 : 7.6).fillColor(header ? "#35524c" : "#132a27");
+    let x = left;
+    cells.forEach((cell, i) => {
+      const isRight = i >= 3 && i <= 7;
+      doc.text(String(cell ?? "").slice(0, i === 2 ? 40 : 18), x + 4, y + 6, { width: colW[i] - 8, align: isRight ? "right" : "left", lineBreak: false });
+      x += colW[i];
+    });
+    if (!header && !total) {
+      doc.save().moveTo(left, y + 17).lineTo(left + pageWidth, y + 17).strokeColor("#e8efec").lineWidth(0.5).stroke().restore();
+    }
+  };
+  let y = doc.y;
+  drawRow(headers, y, { header: true });
+  y += 22;
+  for (const r of overview.items) {
+    if (y > 535) {
+      doc.addPage();
+      drawScanBillHeader(doc, { badge: "INVENTORY REPORT", subtitle: `Stock Valuation · ${dateLabel} (continued)`, pageWidth });
+      y = doc.y;
+      drawRow(headers, y, { header: true });
+      y += 22;
+    }
+    const statusText = r.status === "in_stock" ? "In stock" : r.status === "low" ? "Low" : r.status === "negative" ? "Negative" : "Out";
+    drawRow([r.sku, r.brand, r.name, `${r.cartons}CS ${r.loosePieces}PC`, r.stockQty, r.reorderLevel, r.netRate, r.stockValue, statusText], y);
+    y += 18;
+  }
+  if (y > 535) {
+    doc.addPage();
+    drawScanBillHeader(doc, { badge: "INVENTORY REPORT", subtitle: `Stock Valuation · ${dateLabel} (totals)`, pageWidth });
+    y = doc.y;
+  }
+  drawRow(["Total", "", `${overview.summary.skuCount} SKUs`, "", overview.summary.totalPieces, "", "", overview.summary.totalValue, ""], y + 2, { total: true });
+  doc.end();
+}));
+
+app.get("/api/inventory/:productId/movements", requireAuth, asyncRoute(async (req, res) => {
+  const product = await prisma.product.findUnique({ where: { id: req.params.productId }, include: { brand: true } });
+  if (!product) throw httpError(404, "Product not found");
+  const movements = await prisma.stockMovement.findMany({
+    where: { productId: product.id },
+    include: { createdBy: { select: { name: true } } },
+    orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+    take: 100,
+  });
+  res.json({
+    product: { id: product.id, sku: product.sku, brand: product.brand.name, name: product.name, stockQty: product.stockQty, reorderLevel: product.reorderLevel, piecesPerCarton: product.piecesPerCarton },
+    movements: movements.map((m) => ({
+      id: m.id,
+      type: m.type,
+      quantityDelta: m.quantityDelta,
+      balanceAfter: m.balanceAfter,
+      unitCost: new Prisma.Decimal(m.unitCost || 0).toFixed(2),
+      referenceType: m.referenceType,
+      note: m.note,
+      actor: m.createdBy?.name || "System",
+      occurredAt: m.occurredAt,
+    })),
+  });
+}));
+
+app.post("/api/inventory/stock-in", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    supplierRef: z.string().trim().max(120).optional(),
+    occurredAt: z.string().optional(),
+    note: z.string().trim().max(300).optional(),
+    items: z.array(z.object({
+      productId: z.string().min(1),
+      cartons: z.number().int().min(0).max(100_000).optional().default(0),
+      pieces: z.number().int().min(0).max(1_000_000).optional().default(0),
+      unitCost: z.string().optional(),
+    })).min(1).max(200),
+  }).parse(req.body || {});
+  const occurredAt = input.occurredAt ? parseDate(input.occurredAt, "stock-in date") : new Date();
+  const refNote = [input.supplierRef ? `Ref: ${input.supplierRef}` : "", input.note || ""].filter(Boolean).join(" · ") || "Stock received";
+  const result = await prisma.$transaction(async (tx) => {
+    let linesRecorded = 0;
+    let totalAdded = 0;
+    for (const line of input.items) {
+      const product = await tx.product.findUnique({
+        where: { id: line.productId },
+        include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+      });
+      if (!product) throw httpError(400, "Selected product was not found");
+      const qtyAdded = line.cartons * Number(product.piecesPerCarton || 1) + line.pieces;
+      if (qtyAdded <= 0) continue;
+      const unitCost = line.unitCost !== undefined && String(line.unitCost).trim() !== ""
+        ? amount(line.unitCost, "unit cost")
+        : new Prisma.Decimal(product.rates?.[0]?.pieceRate || 0);
+      await recordStockMovement(tx, {
+        productId: product.id,
+        type: "stock_in",
+        quantityDelta: qtyAdded,
+        unitCost,
+        referenceType: "stock_in",
+        referenceId: input.supplierRef || null,
+        note: refNote,
+        createdById: req.session.user.id,
+        occurredAt,
+      });
+      linesRecorded += 1;
+      totalAdded += qtyAdded;
+    }
+    if (!linesRecorded) throw httpError(400, "Enter at least one product with a positive quantity");
+    await audit(tx, req.session.user.id, "inventory.stock_in", "inventory", null, { linesRecorded, totalAdded, supplierRef: input.supplierRef || null });
+    return { linesRecorded, totalAdded };
+  }, { timeout: 30_000 });
+  res.status(201).json(result);
+}));
+
+app.post("/api/inventory/opening-bulk", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    note: z.string().trim().max(300).optional(),
+    items: z.array(z.object({
+      productId: z.string().min(1),
+      targetQty: z.number().int().min(-1_000_000).max(10_000_000).optional(),
+      reorderLevel: z.number().int().min(0).max(1_000_000).optional(),
+    })).min(1).max(500),
+  }).parse(req.body || {});
+  const result = await prisma.$transaction(async (tx) => {
+    let stockUpdated = 0;
+    let reorderUpdated = 0;
+    for (const row of input.items) {
+      const product = await tx.product.findUnique({
+        where: { id: row.productId },
+        include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+      });
+      if (!product) continue;
+      if (row.reorderLevel !== undefined && row.reorderLevel !== product.reorderLevel) {
+        await tx.product.update({ where: { id: product.id }, data: { reorderLevel: row.reorderLevel } });
+        reorderUpdated += 1;
+      }
+      if (row.targetQty !== undefined && row.targetQty !== product.stockQty) {
+        const delta = row.targetQty - product.stockQty;
+        await recordStockMovement(tx, {
+          productId: product.id,
+          type: "opening",
+          quantityDelta: delta,
+          unitCost: product.rates?.[0]?.pieceRate || 0,
+          referenceType: "opening_bulk",
+          note: input.note || "Bulk opening stock update",
+          createdById: req.session.user.id,
+        });
+        stockUpdated += 1;
+      }
+    }
+    await audit(tx, req.session.user.id, "inventory.opening_bulk", "inventory", null, { stockUpdated, reorderUpdated });
+    return { stockUpdated, reorderUpdated };
+  }, { timeout: 30_000 });
+  res.json(result);
+}));
+
+app.post("/api/inventory/adjust", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    productId: z.string().min(1),
+    mode: z.enum(["set", "add", "remove", "damage"]).default("set"),
+    quantity: z.number().int().min(0).max(10_000_000).optional(),
+    reorderLevel: z.number().int().min(0).max(1_000_000).optional(),
+    note: z.string().trim().max(300).optional(),
+  }).parse(req.body || {});
+  const result = await prisma.$transaction(async (tx) => {
+    const product = await tx.product.findUnique({
+      where: { id: input.productId },
+      include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+    });
+    if (!product) throw httpError(404, "Product not found");
+    if (input.reorderLevel !== undefined && input.reorderLevel !== product.reorderLevel) {
+      await tx.product.update({ where: { id: product.id }, data: { reorderLevel: input.reorderLevel } });
+    }
+    let delta = 0;
+    let moveType = "adjustment";
+    if (input.quantity !== undefined) {
+      if (input.mode === "set") delta = input.quantity - product.stockQty;
+      else if (input.mode === "add") { delta = input.quantity; moveType = "stock_in"; }
+      else if (input.mode === "remove") delta = -input.quantity;
+      else if (input.mode === "damage") { delta = -input.quantity; moveType = "damage"; }
+    }
+    if (delta !== 0) {
+      await recordStockMovement(tx, {
+        productId: product.id,
+        type: moveType,
+        quantityDelta: delta,
+        unitCost: product.rates?.[0]?.pieceRate || 0,
+        referenceType: "manual_adjust",
+        note: input.note || (moveType === "damage" ? "Damaged / expired write-off" : "Manual stock adjustment"),
+        createdById: req.session.user.id,
+      });
+    }
+    const updated = await tx.product.findUnique({ where: { id: product.id }, select: { id: true, name: true, sku: true, stockQty: true, reorderLevel: true } });
+    await audit(tx, req.session.user.id, "inventory.adjusted", "product", product.id, { mode: input.mode, delta, newStockQty: updated.stockQty, reorderLevel: updated.reorderLevel });
+    return { product: updated, delta };
+  });
+  res.json(result);
+}));
+
+app.get("/api/expenses", requireAuth, asyncRoute(async (req, res) => {
+  const fromRaw = req.query.from || req.query.date;
+  const toRaw = req.query.to || req.query.date;
+  const rangeReq = { query: { ...req.query, ...(fromRaw ? { from: fromRaw } : {}), ...(toRaw ? { to: toRaw } : {}) } };
+  const { from, to } = await dashboardRange(rangeReq);
+  const category = req.query.category ? String(req.query.category) : null;
+  const dsrId = req.query.dsrId ? String(req.query.dsrId) : null;
+  const expenses = await prisma.expense.findMany({
+    where: {
+      expenseDate: { gte: from, lte: to },
+      ...(category ? { category } : {}),
+      ...(dsrId ? { dsrId } : {}),
+    },
+    include: {
+      dsr: { select: { id: true, name: true } },
+      createdBy: { select: { name: true } },
+    },
+    orderBy: [{ expenseDate: "desc" }, { createdAt: "desc" }],
+  });
+  let totalAmount = new Prisma.Decimal(0);
+  const byCategory = new Map();
+  for (const exp of expenses) {
+    totalAmount = totalAmount.plus(exp.amount);
+    const prev = byCategory.get(exp.category) || new Prisma.Decimal(0);
+    byCategory.set(exp.category, prev.plus(exp.amount));
+  }
+  const topCategory = [...byCategory.entries()].sort((a, b) => Number(b[1].minus(a[1])))[0] || null;
+  res.json({
+    from: pakistanDateString(from),
+    to: pakistanDateString(to),
+    categories: EXPENSE_CATEGORIES,
+    summary: {
+      count: expenses.length,
+      totalAmount: totalAmount.toFixed(2),
+      topCategory: topCategory ? { key: topCategory[0], amount: topCategory[1].toFixed(2) } : null,
+      byCategory: [...byCategory.entries()].map(([key, val]) => ({ key, amount: val.toFixed(2) })),
+    },
+    expenses: expenses.map((e) => ({
+      id: e.id,
+      expenseDate: pakistanDateString(e.expenseDate),
+      category: e.category,
+      description: e.description,
+      amount: e.amount.toFixed(2),
+      paymentMethod: e.paymentMethod,
+      dsrId: e.dsrId,
+      dsrName: e.dsr?.name || null,
+      createdBy: e.createdBy?.name || "—",
+      createdAt: e.createdAt,
+    })),
+  });
+}));
+
+app.post("/api/expenses", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    expenseDate: z.string().optional(),
+    category: z.enum(EXPENSE_CATEGORY_KEYS),
+    description: z.string().trim().min(1).max(240),
+    amount: z.string(),
+    paymentMethod: z.enum(["cash", "bank_transfer", "mobile_wallet", "cheque", "other"]).optional().default("cash"),
+    dsrId: z.string().nullable().optional(),
+  }).parse(req.body || {});
+  const amtDec = amount(input.amount, "expense amount");
+  if (!amtDec.greaterThan(0)) throw httpError(400, "Expense amount must be greater than zero");
+  const expenseDate = input.expenseDate ? parseDate(input.expenseDate, "expense date") : new Date();
+  const created = await prisma.$transaction(async (tx) => {
+    const row = await tx.expense.create({
+      data: {
+        expenseDate,
+        category: input.category,
+        description: input.description,
+        amount: amtDec,
+        paymentMethod: input.paymentMethod,
+        dsrId: input.dsrId || null,
+        createdById: req.session.user.id,
+      },
+    });
+    await audit(tx, req.session.user.id, "expense.created", "expense", row.id, { category: row.category, amount: row.amount.toFixed(2) });
+    return row;
+  });
+  res.status(201).json({ expense: created });
+}));
+
+app.patch("/api/expenses/:id", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    expenseDate: z.string().optional(),
+    category: z.enum(EXPENSE_CATEGORY_KEYS).optional(),
+    description: z.string().trim().min(1).max(240).optional(),
+    amount: z.string().optional(),
+    paymentMethod: z.enum(["cash", "bank_transfer", "mobile_wallet", "cheque", "other"]).optional(),
+    dsrId: z.string().nullable().optional(),
+  }).parse(req.body || {});
+  const existing = await prisma.expense.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Expense not found");
+  const amtDec = input.amount !== undefined ? amount(input.amount, "expense amount") : undefined;
+  if (amtDec && !amtDec.greaterThan(0)) throw httpError(400, "Expense amount must be greater than zero");
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.expense.update({
+      where: { id: existing.id },
+      data: {
+        ...(input.expenseDate ? { expenseDate: parseDate(input.expenseDate, "expense date") } : {}),
+        ...(input.category ? { category: input.category } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(amtDec !== undefined ? { amount: amtDec } : {}),
+        ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
+        ...(input.dsrId !== undefined ? { dsrId: input.dsrId || null } : {}),
+      },
+    });
+    await audit(tx, req.session.user.id, "expense.updated", "expense", row.id, { fields: Object.keys(input) });
+    return row;
+  });
+  res.json({ expense: updated });
+}));
+
+app.delete("/api/expenses/:id", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const existing = await prisma.expense.findUnique({ where: { id: req.params.id } });
+  if (!existing) throw httpError(404, "Expense not found");
+  await prisma.$transaction(async (tx) => {
+    await tx.expense.delete({ where: { id: existing.id } });
+    await audit(tx, req.session.user.id, "expense.deleted", "expense", existing.id, { category: existing.category, amount: existing.amount.toFixed(2) });
+  });
+  res.json({ message: "Expense deleted." });
 }));
 
 app.get("/api/audit", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {

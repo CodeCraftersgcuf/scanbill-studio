@@ -1,5 +1,5 @@
 const appRoot = document.getElementById("app");
-const VALID_PAGES = new Set(["dashboard", "shops", "staff", "products", "bill", "scan", "orders", "returns", "collections", "history", "reports", "audit", "profile"]);
+const VALID_PAGES = new Set(["dashboard", "shops", "staff", "products", "inventory", "bill", "scan", "orders", "returns", "collections", "expenses", "history", "reports", "audit", "profile"]);
 const ACCENTS = [
   ["emerald", "Emerald", "#0f766e"],
   ["blue", "Blue", "#2563eb"],
@@ -62,11 +62,13 @@ const ICONS = {
   shops: '<svg viewBox="0 0 24 24"><path d="M4 9l1.5-5h13L20 9"/><path d="M4 9a3 3 0 0 0 5.3 1.9A3 3 0 0 0 12 12a3 3 0 0 0 2.7-1.1A3 3 0 0 0 20 9"/><path d="M5 12v8h14v-8"/></svg>',
   staff: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16 14.5a5 5 0 0 1 5.5 5"/></svg>',
   products: '<svg viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z"/><path d="M12 12 20 7.5"/><path d="M12 12v9"/><path d="M12 12 4 7.5"/></svg>',
+  inventory: '<svg viewBox="0 0 24 24"><path d="M3 9l9-5 9 5v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9z"/><path d="M7 21v-7h10v7"/><path d="M7 11h10"/></svg>',
   bill: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>',
   scan: '<svg viewBox="0 0 24 24"><path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M7 12h10"/></svg>',
   orders: '<svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>',
   returns: '<svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M20 20v-6a5 5 0 0 0-5-5H4"/></svg>',
   collections: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/><circle cx="16.5" cy="14" r="1"/></svg>',
+  expenses: '<svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M16.5 7.5c0-1.6-2-2.5-4.5-2.5s-4.5.9-4.5 2.5 1.5 2.3 4.5 2.8 4.5 1.2 4.5 3-2 2.7-4.5 2.7-4.5-.9-4.5-2.5"/></svg>',
   history: '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>',
   reports: '<svg viewBox="0 0 24 24"><path d="M4 20h16"/><rect x="6" y="11" width="3" height="6" rx="1"/><rect x="10.5" y="7" width="3" height="10" rx="1"/><rect x="15" y="4" width="3" height="13" rx="1"/></svg>',
   audit: '<svg viewBox="0 0 24 24"><path d="M12 3 4.5 6.5V12c0 5 3.3 8.5 7.5 9.5 4.2-1 7.5-4.5 7.5-9.5V6.5L12 3z"/><path d="m9 12 2 2 4-4"/></svg>',
@@ -75,8 +77,8 @@ const ICONS = {
 };
 const nav = [
   ["dashboard", ICONS.dashboard, "Overview", "Main"], ["shops", ICONS.shops, "Shops", "Main"], ["staff", ICONS.staff, "Staff", "Manage"],
-  ["products", ICONS.products, "Rate book", "Manage"], ["bill", ICONS.bill, "Create bill", "Work"], ["scan", ICONS.scan, "Scan & bill", "Work"],
-  ["orders", ICONS.orders, "Orders", "Work"], ["returns", ICONS.returns, "Returns", "Work"], ["collections", ICONS.collections, "Collections", "Work"], ["history", ICONS.history, "Bill history", "Work"],
+  ["products", ICONS.products, "Rate book", "Manage"], ["inventory", ICONS.inventory, "Inventory", "Manage"], ["bill", ICONS.bill, "Create bill", "Work"], ["scan", ICONS.scan, "Scan & bill", "Work"],
+  ["orders", ICONS.orders, "Orders", "Work"], ["returns", ICONS.returns, "Returns", "Work"], ["collections", ICONS.collections, "Collections", "Work"], ["expenses", ICONS.expenses, "Expenses", "Work"], ["history", ICONS.history, "Bill history", "Work"],
   ["reports", ICONS.reports, "Reports", "Insights"], ["audit", ICONS.audit, "Audit log", "Insights"],
 ];
 const money = (value) => `Rs ${Number(value || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -276,7 +278,7 @@ document.addEventListener("click", () => {
 async function renderPage() {
   const main = document.getElementById("main");
   try {
-    const pages = { dashboard: showDashboard, shops: showShops, staff: showStaff, products: showProducts, bill: showBill, scan: showScan, orders: showOrders, returns: showReturns, collections: showCollections, history: showHistory, reports: showReports, audit: showAudit, profile: showProfile };
+    const pages = { dashboard: showDashboard, shops: showShops, staff: showStaff, products: showProducts, inventory: showInventory, bill: showBill, scan: showScan, orders: showOrders, returns: showReturns, collections: showCollections, expenses: showExpenses, history: showHistory, reports: showReports, audit: showAudit, profile: showProfile };
     await (pages[state.page] || showDashboard)(main);
   } catch (error) { main.innerHTML = `${pageHead("Something went wrong", "The page could not be loaded.")}<div class="notice error">${esc(error.message)}</div>`; }
 }
@@ -287,10 +289,15 @@ async function showDashboard(main) {
   const [data, performance] = await Promise.all([api(`/api/dashboard?${query}`), isManager() ? api(`/api/dashboard/performance?${query}`) : Promise.resolve(null)]);
   const right = `<div class="toolbar"><input id="dash-from" type="date" value="${from}"><input id="dash-to" type="date" value="${to}"><button class="btn secondary small" id="dash-refresh">Apply</button></div>`;
   const performancePanels = performance ? `<div style="height:16px"></div><div class="grid two-col">${panel("Team sales", table(["Role", "Name", "Invoices", "Sales"], performance.staff.map((row) => `<tr><td>${esc(row.role)}</td><td><strong>${esc(row.name)}</strong></td><td class="num">${row.invoices}</td><td class="num">${money(row.sales)}</td></tr>`)))}${panel("Brand sales", table(["Brand", "Sales"], performance.brands.map((row) => `<tr><td><strong>${esc(row.brand)}</strong></td><td class="num">${money(row.sales)}</td></tr>`)))}${panel("Top balances", table(["Shop", "Outstanding"], performance.shops.slice(0, 15).map((row) => `<tr><td>${esc(row.name)}</td><td class="num"><strong>${money(row.outstanding)}</strong></td></tr>`)))}</div>` : "";
-  main.innerHTML = `${pageHead("Overview", "", right)}<div class="grid kpi-grid">${[
-    ["Net sales", money(data.totalSales), Number(data.totalReturns || 0) > 0 ? `${data.invoiceCount} invoices · -${money(data.totalReturns)} returns` : `${data.invoiceCount} invoices`], ["Orders booked", money(data.bookedOrderValue), `${Object.values(data.orders).reduce((n, x) => n + x.count, 0)} orders`],
-    ["Collections", money(data.cashAndOnlineCollected), "Cleared payments"], ["Outstanding", money(data.totalOutstanding), `${data.shopCount} active shops`],
-  ].map(([label, value, foot]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value mono">${esc(value)}</div><div class="kpi-foot">${esc(foot)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Orders", `<div class="pill-row">${Object.entries(data.orders).map(([key, value]) => `<span class="pill">${esc(key)} · ${value.count} · ${money(value.bookedValue)}</span>`).join("") || '<span class="muted">No orders in range.</span>'}</div>`)}${panel("Pending payments", `<div class="actions" style="justify-content:space-between"><div><div class="kpi-value" style="margin:0">${data.unverifiedPayments.count}</div><div class="kpi-foot">${money(data.unverifiedPayments.amount)} awaiting review</div></div><button class="btn secondary small" data-goto="collections">Review</button></div>`)}</div>${performancePanels}<div style="height:16px"></div>${panel("Quick actions", `<div class="actions"><button class="btn" data-goto="bill">+ Create bill</button><button class="btn secondary" data-goto="scan">Scan pick list</button><button class="btn secondary" data-goto="collections">Record payment</button></div>`)}`;
+  const stockAlerts = Number(data.lowStockCount || 0) + Number(data.outOfStockCount || 0);
+  main.innerHTML = `${pageHead("Overview", "", right)}<div class="grid kpi-grid kpi-grid-3">${[
+    ["Net sales", money(data.totalSales), Number(data.totalReturns || 0) > 0 ? `${data.invoiceCount} invoices · -${money(data.totalReturns)} returns` : `${data.invoiceCount} invoices`],
+    ["Collections", money(data.cashAndOnlineCollected), `Net cash after expenses: ${money(data.netCash)}`],
+    ["Outstanding", money(data.totalOutstanding), `${data.shopCount} active shops`],
+    ["Expenses", money(data.totalExpenses), `${data.expenseCount || 0} recorded entries`],
+    ["Stock value", money(data.inventoryValue), `${Number(data.totalStockPieces || 0).toLocaleString("en-PK")} pcs · ${stockAlerts > 0 ? `${stockAlerts} need attention` : "Stock healthy"}`],
+    ["Orders booked", money(data.bookedOrderValue), `${Object.values(data.orders).reduce((n, x) => n + x.count, 0)} orders`],
+  ].map(([label, value, foot]) => `<div class="kpi"><div class="kpi-label">${esc(label)}</div><div class="kpi-value mono">${esc(value)}</div><div class="kpi-foot">${esc(foot)}</div></div>`).join("")}</div><div class="grid two-col">${panel("Orders", `<div class="pill-row">${Object.entries(data.orders).map(([key, value]) => `<span class="pill">${esc(key)} · ${value.count} · ${money(value.bookedValue)}</span>`).join("") || '<span class="muted">No orders in range.</span>'}</div>`)}${panel("Pending payments", `<div class="actions" style="justify-content:space-between"><div><div class="kpi-value" style="margin:0">${data.unverifiedPayments.count}</div><div class="kpi-foot">${money(data.unverifiedPayments.amount)} awaiting review</div></div><button class="btn secondary small" data-goto="collections">Review</button></div>`)}</div>${performancePanels}<div style="height:16px"></div>${panel("Quick actions", `<div class="actions"><button class="btn" data-goto="bill">+ Create bill</button><button class="btn secondary" data-goto="scan">Scan pick list</button><button class="btn secondary" data-goto="inventory">Manage inventory</button><button class="btn secondary" data-goto="expenses">Add expense</button><button class="btn secondary" data-goto="collections">Record payment</button></div>`)}`;
   document.getElementById("dash-refresh").onclick = () => { const start = document.getElementById("dash-from").value; const end = document.getElementById("dash-to").value; state.dashboardRange = { from: start, to: end }; renderPage(); };
   main.querySelectorAll("[data-goto]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.goto)));
 }
@@ -487,11 +494,446 @@ async function showProducts(main) {
     try { const res = await api(`/api/schemes/${button.dataset.deleteScheme}`, { method: "DELETE" }); toast(res.message || "Deleted"); renderPage(); } catch (e) { toast(e.message, true); }
   }));
 }
+
+function stockBadge(status) {
+  if (status === "in_stock") return statusBadge("cleared", "In stock");
+  if (status === "low") return statusBadge("low", "Low stock");
+  if (status === "negative") return statusBadge("negative", "Deficit");
+  return statusBadge("pending", "Out of stock");
+}
+function movementLabel(type) {
+  const map = {
+    opening: ["cleared", "Opening"],
+    stock_in: ["cleared", "Stock in"],
+    return_in: ["cleared", "Return in"],
+    sale: ["picklist", "Sale out"],
+    picklist_out: ["picklist", "Pick list out"],
+    damage: ["negative", "Damage"],
+    adjustment: ["pending", "Adjustment"],
+  };
+  const [cls, label] = map[type] || ["pending", type];
+  return statusBadge(cls, label);
+}
+
+async function showInventory(main) {
+  const data = await api("/api/inventory");
+  const { summary, items, movements } = data;
+  const brands = [...new Set(items.map((p) => p.brand))].sort();
+  let activeTab = state.inventoryTab || "stock";
+
+  const headActions = `<div class="actions">
+    <a class="btn secondary small" href="/api/inventory/export.csv">Export CSV</a>
+    <a class="btn secondary small" href="/api/inventory/export.pdf" target="_blank" rel="noopener">Print PDF</a>
+    ${isManager() ? `<button type="button" class="btn secondary small" id="bulk-opening-btn">Bulk Opening Stock</button>` : ""}
+    ${canCollect() ? `<button type="button" class="btn small" id="stock-in-btn">+ Stock In</button>` : ""}
+  </div>`;
+
+  main.innerHTML = `${pageHead("Inventory", `${summary.skuCount} SKUs tracked automatically on billing, pick lists & returns`, headActions)}
+    <div class="grid kpi-grid report-kpi-grid">
+      <div class="kpi"><div class="kpi-label">Total Stock Value</div><div class="kpi-value mono">${money(summary.totalValue)}</div><div class="kpi-foot">Valued at Net PC rate</div></div>
+      <div class="kpi"><div class="kpi-label">Total Units</div><div class="kpi-value mono">${Number(summary.totalPieces || 0).toLocaleString("en-PK")} pc</div><div class="kpi-foot">${summary.skuCount} active SKUs</div></div>
+      <div class="kpi"><div class="kpi-label">Low Stock</div><div class="kpi-value mono" style="color:${summary.lowStockCount > 0 ? "var(--amber)" : ""}">${summary.lowStockCount}</div><div class="kpi-foot">At or below reorder level</div></div>
+      <div class="kpi"><div class="kpi-label">Out of Stock</div><div class="kpi-value mono" style="color:${summary.outOfStockCount > 0 ? "var(--amber)" : ""}">${summary.outOfStockCount}</div><div class="kpi-foot">Zero pieces on hand</div></div>
+      <div class="kpi"><div class="kpi-label">Deficit (Negative)</div><div class="kpi-value mono" style="color:${summary.negativeStockCount > 0 ? "var(--red)" : ""}">${summary.negativeStockCount}</div><div class="kpi-foot">Needs stock count</div></div>
+    </div>
+    <div class="report-tabs" role="tablist" aria-label="Inventory view">
+      <button type="button" class="report-tab" data-inv-tab="stock">Stock on hand</button>
+      <button type="button" class="report-tab" data-inv-tab="movements">Stock movements</button>
+    </div>
+    <div id="inventory-body"></div>`;
+
+  const renderTab = () => {
+    state.inventoryTab = activeTab;
+    main.querySelectorAll("[data-inv-tab]").forEach((b) => b.classList.toggle("active", b.dataset.invTab === activeTab));
+    const bodyEl = document.getElementById("inventory-body");
+    if (activeTab === "stock") {
+      const brandOpts = `<option value="">All brands</option>${brands.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join("")}`;
+      const statusOpts = `<option value="">All statuses</option><option value="in_stock">In stock</option><option value="low">Low stock</option><option value="out">Out of stock</option><option value="negative">Deficit</option>`;
+      bodyEl.innerHTML = panel("Stock on hand", `<div class="table-toolbar" style="flex-wrap:wrap;gap:8px">
+        <input type="search" id="inv-search" class="search-input" placeholder="Search SKU, brand, product…">
+        <select id="inv-brand-filter" style="max-width:170px">${brandOpts}</select>
+        <select id="inv-status-filter" style="max-width:170px">${statusOpts}</select>
+      </div><div id="inv-stock-table"></div>`);
+      const renderStockRows = () => {
+        const q = (document.getElementById("inv-search").value || "").trim().toLowerCase();
+        const bf = document.getElementById("inv-brand-filter").value;
+        const sf = document.getElementById("inv-status-filter").value;
+        const filtered = items.filter((r) => {
+          if (bf && r.brand !== bf) return false;
+          if (sf && r.status !== sf) return false;
+          if (!q) return true;
+          return `${r.sku} ${r.brand} ${r.name}`.toLowerCase().includes(q);
+        });
+        const totPc = filtered.reduce((t, r) => t + r.stockQty, 0);
+        const totVal = filtered.reduce((t, r) => t + Number(r.stockValue || 0), 0);
+        const rows = filtered.map((r) => `<tr>
+          <td class="mono">${esc(r.sku)}</td>
+          <td>${esc(r.brand)}</td>
+          <td><strong>${esc(r.name)}</strong><div class="muted" style="font-size:11px">${r.piecesPerCarton} pcs/CS</div></td>
+          <td class="num">${r.cartons} CS · ${r.loosePieces} PC</td>
+          <td class="num"><strong style="color:${r.stockQty < 0 ? "var(--red)" : ""}">${r.stockQty}</strong></td>
+          <td class="num">${r.reorderLevel || "—"}</td>
+          <td class="num">${money(r.netRate)}</td>
+          <td class="num"><strong>${money(r.stockValue)}</strong></td>
+          <td>${stockBadge(r.status)}</td>
+          <td><div class="actions">
+            ${canCollect() ? `<button class="btn secondary small" data-inv-adjust="${esc(r.id)}">Adjust</button>` : ""}
+            <button class="btn secondary small" data-inv-ledger="${esc(r.id)}">Ledger</button>
+          </div></td>
+        </tr>`);
+        const foot = filtered.length ? `<tfoot><tr><td colspan="4"><strong>Total (${filtered.length} SKUs)</strong></td><td class="num"><strong>${totPc.toLocaleString("en-PK")}</strong></td><td colspan="2"></td><td class="num"><strong>${money(totVal)}</strong></td><td colspan="2"></td></tr></tfoot>` : "";
+        document.getElementById("inv-stock-table").innerHTML = `<div class="scroll-table"><table><thead><tr><th>SKU</th><th>Brand</th><th>Product</th><th class="num">CS / PC</th><th class="num">Total PC</th><th class="num">Reorder</th><th class="num">Net PC</th><th class="num">Value</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td class="empty" colspan="10">No products match filters.</td></tr>`}</tbody>${foot}</table></div>`;
+        bindRowActions();
+      };
+      document.getElementById("inv-search").oninput = renderStockRows;
+      document.getElementById("inv-brand-filter").onchange = renderStockRows;
+      document.getElementById("inv-status-filter").onchange = renderStockRows;
+      renderStockRows();
+      return;
+    }
+
+    const typeOpts = `<option value="">All types</option><option value="opening">Opening</option><option value="stock_in">Stock in</option><option value="sale">Sale out</option><option value="picklist_out">Pick list out</option><option value="return_in">Return in</option><option value="damage">Damage</option><option value="adjustment">Adjustment</option>`;
+    bodyEl.innerHTML = panel(`Stock movements (latest ${movements.length})`, `<div class="table-toolbar" style="flex-wrap:wrap;gap:8px">
+      <input type="search" id="mov-search" class="search-input" placeholder="Search SKU, product, note, staff…">
+      <select id="mov-type-filter" style="max-width:170px">${typeOpts}</select>
+    </div><div id="inv-mov-table"></div>`);
+    const renderMovRows = () => {
+      const q = (document.getElementById("mov-search").value || "").trim().toLowerCase();
+      const tf = document.getElementById("mov-type-filter").value;
+      const filtered = movements.filter((m) => {
+        if (tf && m.type !== tf) return false;
+        if (!q) return true;
+        return `${m.sku} ${m.brand} ${m.productName} ${m.note || ""} ${m.actor}`.toLowerCase().includes(q);
+      });
+      const rows = filtered.map((m) => `<tr>
+        <td>${dateText(m.occurredAt)}</td>
+        <td>${movementLabel(m.type)}</td>
+        <td class="mono">${esc(m.sku)}</td>
+        <td><strong>${esc(m.productName)}</strong></td>
+        <td class="num"><strong class="${m.quantityDelta > 0 ? "inv-delta-pos" : "inv-delta-neg"}">${m.quantityDelta > 0 ? "+" : ""}${m.quantityDelta}</strong></td>
+        <td class="num">${m.balanceAfter}</td>
+        <td class="num">${money(m.unitCost)}</td>
+        <td>${esc(m.note || "—")}</td>
+        <td>${esc(m.actor)}</td>
+      </tr>`);
+      document.getElementById("inv-mov-table").innerHTML = table(["Date", "Type", "SKU", "Product", "Delta", "Balance", "Unit Cost", "Note", "By"], rows, "No stock movements recorded yet.");
+    };
+    document.getElementById("mov-search").oninput = renderMovRows;
+    document.getElementById("mov-type-filter").onchange = renderMovRows;
+    renderMovRows();
+  };
+
+  const bindRowActions = () => {
+    main.querySelectorAll("[data-inv-adjust]").forEach((btn) => btn.onclick = () => {
+      const item = items.find((x) => x.id === btn.dataset.invAdjust);
+      if (!item) return;
+      const body = openModal(`Adjust stock · ${item.name}`, `<div class="return-bill-meta">
+        <div><span>SKU</span><strong class="mono">${esc(item.sku)}</strong></div>
+        <div><span>Current Stock</span><strong>${item.stockQty} pc</strong></div>
+        <div><span>Pcs / CS</span><strong>${item.piecesPerCarton}</strong></div>
+        <div><span>Net PC Rate</span><strong class="mono">${money(item.netRate)}</strong></div>
+      </div>
+      <form id="inv-adjust-form" class="form-grid">
+        ${select("Action", "mode", `<option value="set">Set exact count</option><option value="add">Add stock (+)</option><option value="remove">Remove stock (-)</option><option value="damage">Damage / Expired write-off (-)</option>`, true)}
+        ${input("Quantity (pieces)", "quantity", "number", String(Math.max(0, item.stockQty)), 'min="0" step="1" required')}
+        ${input("Reorder alert level (pc)", "reorderLevel", "number", String(item.reorderLevel || 0), 'min="0" step="1"')}
+        ${input("Note / reason", "note", "text", "", 'placeholder="Count correction, damaged pack…" maxlength="300"')}
+        <div class="span-2 actions" style="margin-top:8px;justify-content:flex-end">
+          <button type="button" class="btn secondary" data-close-modal>Cancel</button>
+          <button type="submit" class="btn">Save adjustment</button>
+        </div>
+      </form>`);
+      body.querySelector("[data-close-modal]").onclick = closeModal;
+      body.querySelector("#inv-adjust-form").onsubmit = async (event) => {
+        event.preventDefault();
+        const fd = new FormData(event.currentTarget);
+        try {
+          await api("/api/inventory/adjust", {
+            method: "POST",
+            body: {
+              productId: item.id,
+              mode: fd.get("mode"),
+              quantity: Number(fd.get("quantity") || 0),
+              reorderLevel: Number(fd.get("reorderLevel") || 0),
+              note: fd.get("note") || "",
+            },
+          });
+          closeModal();
+          toast("Stock updated");
+          renderPage();
+        } catch (e) { toast(e.message, true); }
+      };
+    });
+
+    main.querySelectorAll("[data-inv-ledger]").forEach((btn) => btn.onclick = async () => {
+      try {
+        const res = await api(`/api/inventory/${encodeURIComponent(btn.dataset.invLedger)}/movements`);
+        const rows = res.movements.map((m) => `<tr><td>${dateText(m.occurredAt)}</td><td>${movementLabel(m.type)}</td><td class="num"><strong class="${m.quantityDelta > 0 ? "inv-delta-pos" : "inv-delta-neg"}">${m.quantityDelta > 0 ? "+" : ""}${m.quantityDelta}</strong></td><td class="num">${m.balanceAfter}</td><td class="num">${money(m.unitCost)}</td><td>${esc(m.note || "—")}</td><td>${esc(m.actor)}</td></tr>`);
+        openModal(`Stock ledger · ${res.product.name} (${res.product.stockQty} pc)`, table(["Date", "Type", "Delta", "Balance", "Unit Cost", "Note", "By"], rows, "No movements for this product yet."), { wide: true });
+      } catch (e) { toast(e.message, true); }
+    });
+  };
+
+  main.querySelectorAll("[data-inv-tab]").forEach((b) => b.onclick = () => { activeTab = b.dataset.invTab; renderTab(); });
+
+  const stockInBtn = document.getElementById("stock-in-btn");
+  if (stockInBtn) stockInBtn.onclick = () => {
+    const prodOpts = `<option value="">Choose product…</option>${items.map((p) => `<option value="${esc(p.id)}" data-pcs="${p.piecesPerCarton}" data-rate="${esc(p.netRate)}">${esc(p.brand)} · ${esc(p.name)} (${esc(p.sku)})</option>`).join("")}`;
+    const lineHtml = () => `<div class="stock-in-row">
+      <select data-si-field="productId">${prodOpts}</select>
+      <input type="number" min="0" step="1" value="0" data-si-field="cartons" aria-label="Cartons">
+      <input type="number" min="0" step="1" value="1" data-si-field="pieces" aria-label="Pieces">
+      <input type="number" min="0" step="0.01" value="0" data-si-field="unitCost" aria-label="Unit cost">
+      <button type="button" class="btn danger small" data-si-remove title="Remove">×</button>
+    </div>`;
+    const body = openModal("Receive Stock In", `<form id="stock-in-form">
+      <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:12px">
+        ${input("Date", "occurredAt", "date", dateInput(), "required")}
+        ${input("Supplier / Invoice Ref", "supplierRef", "text", "", 'placeholder="Optional ref no." maxlength="120"')}
+        ${input("Notes", "note", "text", "", 'placeholder="Received at warehouse" maxlength="300"')}
+      </div>
+      <div class="panel-head" style="margin-bottom:6px">
+        <h2 style="font-size:14px">Products received</h2>
+        <button type="button" class="btn secondary small" id="si-add-line">+ Add row</button>
+      </div>
+      <div class="stock-in-head"><span>Product</span><span style="text-align:right">CS</span><span style="text-align:right">PC</span><span style="text-align:right">Cost / PC</span><span></span></div>
+      <div id="si-lines">${lineHtml()}</div>
+      <div class="actions" style="margin-top:14px;justify-content:flex-end">
+        <button type="button" class="btn secondary" data-close-modal>Cancel</button>
+        <button type="submit" class="btn" id="si-submit">Save Stock In</button>
+      </div>
+    </form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    const linesWrap = body.querySelector("#si-lines");
+    const bindSiRow = (row) => {
+      const sel = row.querySelector('[data-si-field="productId"]');
+      const costEl = row.querySelector('[data-si-field="unitCost"]');
+      sel.onchange = () => {
+        const opt = sel.options[sel.selectedIndex];
+        if (opt?.dataset.rate) costEl.value = Number(opt.dataset.rate).toFixed(2);
+      };
+      row.querySelector("[data-si-remove]").onclick = () => { if (linesWrap.children.length > 1) row.remove(); };
+    };
+    linesWrap.querySelectorAll(".stock-in-row").forEach(bindSiRow);
+    body.querySelector("#si-add-line").onclick = () => {
+      linesWrap.insertAdjacentHTML("beforeend", lineHtml());
+      bindSiRow(linesWrap.lastElementChild);
+    };
+    body.querySelector("#stock-in-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = body.querySelector("#si-submit");
+      submit.disabled = true;
+      const rows = [...linesWrap.querySelectorAll(".stock-in-row")].map((row) => ({
+        productId: row.querySelector('[data-si-field="productId"]').value,
+        cartons: Number(row.querySelector('[data-si-field="cartons"]').value || 0),
+        pieces: Number(row.querySelector('[data-si-field="pieces"]').value || 0),
+        unitCost: row.querySelector('[data-si-field="unitCost"]').value || undefined,
+      })).filter((r) => r.productId && (r.cartons > 0 || r.pieces > 0));
+      if (!rows.length) { toast("Select at least one product with quantity > 0", true); submit.disabled = false; return; }
+      const fd = new FormData(event.currentTarget);
+      try {
+        const res = await api("/api/inventory/stock-in", {
+          method: "POST",
+          body: {
+            occurredAt: fd.get("occurredAt"),
+            supplierRef: fd.get("supplierRef") || "",
+            note: fd.get("note") || "",
+            items: rows,
+          },
+        });
+        closeModal();
+        toast(`Stock received: ${res.totalAdded} pcs across ${res.linesRecorded} SKUs`);
+        renderPage();
+      } catch (e) { toast(e.message, true); submit.disabled = false; }
+    };
+  };
+
+  const bulkBtn = document.getElementById("bulk-opening-btn");
+  if (bulkBtn) bulkBtn.onclick = () => {
+    const body = openModal("Bulk Opening Stock & Reorder Levels", `<form id="bulk-opening-form">
+      <div class="field" style="margin-bottom:10px">${input("Note (optional)", "note", "text", "Opening warehouse count", 'maxlength="300"')}</div>
+      <div class="bulk-stock-table">
+        <table>
+          <thead><tr><th>SKU</th><th>Product</th><th class="num" style="width:110px">Current PC</th><th class="num" style="width:120px">New Stock PC</th><th class="num" style="width:120px">Reorder Level</th></tr></thead>
+          <tbody>
+            ${items.map((p) => `<tr data-bulk-id="${esc(p.id)}">
+              <td class="mono">${esc(p.sku)}</td>
+              <td><strong>${esc(p.name)}</strong><div class="muted" style="font-size:11px">${esc(p.brand)} · ${p.piecesPerCarton} pcs/CS</div></td>
+              <td class="num">${p.stockQty}</td>
+              <td class="num"><input type="number" step="1" data-bulk-field="targetQty" value="${p.stockQty}"></td>
+              <td class="num"><input type="number" min="0" step="1" data-bulk-field="reorderLevel" value="${p.reorderLevel || 0}"></td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+      <div class="actions" style="margin-top:14px;justify-content:flex-end">
+        <button type="button" class="btn secondary" data-close-modal>Cancel</button>
+        <button type="submit" class="btn" id="bulk-save-btn">Save Opening Stock</button>
+      </div>
+    </form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#bulk-opening-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const saveBtn = body.querySelector("#bulk-save-btn");
+      saveBtn.disabled = true;
+      const rows = [...body.querySelectorAll("[data-bulk-id]")].map((tr) => ({
+        productId: tr.dataset.bulkId,
+        targetQty: Number(tr.querySelector('[data-bulk-field="targetQty"]').value || 0),
+        reorderLevel: Number(tr.querySelector('[data-bulk-field="reorderLevel"]').value || 0),
+      }));
+      try {
+        const res = await api("/api/inventory/opening-bulk", {
+          method: "POST",
+          body: { note: body.querySelector('[name="note"]').value || "Opening stock update", items: rows },
+        });
+        closeModal();
+        toast(`Updated ${res.stockUpdated} stock balances and ${res.reorderUpdated} reorder levels`);
+        renderPage();
+      } catch (e) { toast(e.message, true); saveBtn.disabled = false; }
+    };
+  };
+
+  renderTab();
+}
+
+const EXPENSE_CATS = [
+  ["fuel", "Fuel"],
+  ["loading", "Loading / Unloading"],
+  ["dsr_allowance", "DSR Allowance"],
+  ["vehicle", "Vehicle / Maintenance"],
+  ["rent_utilities", "Rent & Utilities"],
+  ["salary", "Salary / Wages"],
+  ["other", "Other"],
+];
+const expenseCatLabel = (key) => EXPENSE_CATS.find(([k]) => k === key)?.[1] || key;
+
+async function showExpenses(main) {
+  const today = dateInput();
+  const weekAgo = shiftDateStr(today, -6);
+  const monthStart = `${today.slice(0, 8)}01`;
+  const dsrsData = await api("/api/import-dsrs");
+  const dsrs = dsrsData.dsrs || [];
+  const dsrOpts = (selected = "", blank = "None / General") => `<option value="">${blank}</option>${dsrs.map((d) => `<option value="${esc(d.id)}" ${d.id === selected ? "selected" : ""}>${esc(d.name)}</option>`).join("")}`;
+  const catOpts = (selected = "", blank = "All categories") => `${blank ? `<option value="">${blank}</option>` : ""}${EXPENSE_CATS.map(([k, l]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${esc(l)}</option>`).join("")}`;
+  const payOpts = (selected = "cash") => [["cash", "Cash"], ["bank_transfer", "Bank transfer"], ["mobile_wallet", "Mobile wallet"], ["cheque", "Cheque"], ["other", "Other"]].map(([k, l]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${l}</option>`).join("");
+
+  main.innerHTML = `${pageHead("Expenses", "Daily route, warehouse & operating costs", canCollect() ? `<button type="button" class="btn" id="new-expense-btn">+ Add expense</button>` : "")}
+    <div class="panel" style="margin-bottom:16px">
+      <div class="report-presets">
+        <button type="button" class="preset-btn" data-exp-preset="today">Today</button>
+        <button type="button" class="preset-btn" data-exp-preset="yesterday">Yesterday</button>
+        <button type="button" class="preset-btn active" data-exp-preset="week">Last 7 days</button>
+        <button type="button" class="preset-btn" data-exp-preset="month">This month</button>
+      </div>
+      <div class="report-filters" style="margin-top:10px">
+        ${input("From", "exp-from", "date", weekAgo)}
+        ${input("To", "exp-to", "date", today)}
+        ${select("Category", "exp-category", catOpts())}
+        ${select("DSR", "exp-dsr", dsrOpts("", "All DSRs"))}
+        <button type="button" class="btn" id="load-expenses">Apply</button>
+      </div>
+    </div>
+    <div id="expense-kpis" class="grid kpi-grid kpi-grid-3"></div>
+    <div id="expense-output" style="margin-top:16px"></div>`;
+
+  const loadExpenses = async () => {
+    const query = new URLSearchParams({
+      from: document.getElementById("exp-from").value,
+      to: document.getElementById("exp-to").value,
+    });
+    const cat = document.getElementById("exp-category").value;
+    const dsr = document.getElementById("exp-dsr").value;
+    if (cat) query.set("category", cat);
+    if (dsr) query.set("dsrId", dsr);
+    const data = await api(`/api/expenses?${query}`);
+    const s = data.summary;
+    const topLabel = s.topCategory ? `${expenseCatLabel(s.topCategory.key)} (${money(s.topCategory.amount)})` : "—";
+    document.getElementById("expense-kpis").innerHTML = `
+      <div class="kpi"><div class="kpi-label">Total Expenses</div><div class="kpi-value mono">${money(s.totalAmount)}</div><div class="kpi-foot">${data.from} to ${data.to}</div></div>
+      <div class="kpi"><div class="kpi-label">Entries</div><div class="kpi-value mono">${s.count}</div><div class="kpi-foot">Recorded expenses</div></div>
+      <div class="kpi"><div class="kpi-label">Top Category</div><div class="kpi-value" style="font-size:16px">${esc(topLabel)}</div><div class="kpi-foot">Highest spend</div></div>`;
+    const rows = data.expenses.map((e) => `<tr>
+      <td class="mono">${esc(e.expenseDate)}</td>
+      <td>${statusBadge("pending", expenseCatLabel(e.category))}</td>
+      <td><strong>${esc(e.description)}</strong></td>
+      <td>${esc(e.dsrName || "—")}</td>
+      <td>${esc(e.paymentMethod.replaceAll("_", " "))}</td>
+      <td class="num"><strong>${money(e.amount)}</strong></td>
+      <td>${esc(e.createdBy)}</td>
+      <td><div class="actions">
+        ${canCollect() ? `<button class="btn secondary small" data-edit-exp="${esc(e.id)}">Edit</button>` : ""}
+        ${isManager() ? `<button class="btn danger small" data-delete-exp="${esc(e.id)}">Delete</button>` : ""}
+      </div></td>
+    </tr>`);
+    const foot = rows.length ? `<tfoot><tr><td colspan="5"><strong>Total (${rows.length} entries)</strong></td><td class="num"><strong>${money(s.totalAmount)}</strong></td><td colspan="2"></td></tr></tfoot>` : "";
+    document.getElementById("expense-output").innerHTML = panel(`Expenses (${rows.length})`, `<div class="scroll-table"><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th>DSR</th><th>Method</th><th class="num">Amount</th><th>By</th><th>Actions</th></tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td class="empty" colspan="8">No expenses recorded for this range.</td></tr>`}</tbody>${foot}</table></div>`);
+
+    document.querySelectorAll("[data-edit-exp]").forEach((btn) => btn.onclick = () => {
+      const exp = data.expenses.find((x) => x.id === btn.dataset.editExp);
+      if (!exp) return;
+      const body = openModal("Edit Expense", `<form id="exp-edit-form" class="form-grid">
+        ${input("Date", "expenseDate", "date", exp.expenseDate, "required")}
+        ${select("Category", "category", catOpts(exp.category, ""), true)}
+        <div class="span-2">${input("Description", "description", "text", exp.description, 'required maxlength="240"')}</div>
+        ${input("Amount (Rs)", "amount", "number", exp.amount, 'min="0.01" step="0.01" required')}
+        ${select("Method", "paymentMethod", payOpts(exp.paymentMethod), true)}
+        <div class="span-2">${select("DSR (optional)", "dsrId", dsrOpts(exp.dsrId || ""))}</div>
+        <div class="span-2 actions" style="margin-top:8px;justify-content:flex-end"><button type="button" class="btn secondary" data-close-modal>Cancel</button><button type="submit" class="btn">Save</button></div>
+      </form>`);
+      body.querySelector("[data-close-modal]").onclick = closeModal;
+      body.querySelector("#exp-edit-form").onsubmit = async (event) => {
+        event.preventDefault();
+        const payload = Object.fromEntries(new FormData(event.currentTarget));
+        if (!payload.dsrId) payload.dsrId = null;
+        try { await api(`/api/expenses/${exp.id}`, { method: "PATCH", body: payload }); closeModal(); toast("Expense updated"); loadExpenses(); } catch (e) { toast(e.message, true); }
+      };
+    });
+    document.querySelectorAll("[data-delete-exp]").forEach((btn) => btn.onclick = async () => {
+      if (!confirm("Delete this expense record?")) return;
+      try { await api(`/api/expenses/${btn.dataset.deleteExp}`, { method: "DELETE" }); toast("Expense deleted"); loadExpenses(); } catch (e) { toast(e.message, true); }
+    });
+  };
+
+  const newBtn = document.getElementById("new-expense-btn");
+  if (newBtn) newBtn.onclick = () => {
+    const body = openModal("Add Expense", `<form id="exp-create-form" class="form-grid">
+      ${input("Date", "expenseDate", "date", today, "required")}
+      ${select("Category", "category", catOpts("fuel", ""), true)}
+      <div class="span-2">${input("Description", "description", "text", "", 'required maxlength="240" placeholder="Diesel for Van01, loading labor…"')}</div>
+      ${input("Amount (Rs)", "amount", "number", "", 'min="0.01" step="0.01" required')}
+      ${select("Method", "paymentMethod", payOpts("cash"), true)}
+      <div class="span-2">${select("DSR (optional)", "dsrId", dsrOpts(""))}</div>
+      <div class="span-2 actions" style="margin-top:8px;justify-content:flex-end"><button type="button" class="btn secondary" data-close-modal>Cancel</button><button type="submit" class="btn">Save Expense</button></div>
+    </form>`);
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    body.querySelector("#exp-create-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const payload = Object.fromEntries(new FormData(event.currentTarget));
+      if (!payload.dsrId) payload.dsrId = null;
+      try { await api("/api/expenses", { method: "POST", body: payload }); closeModal(); toast("Expense added"); loadExpenses(); } catch (e) { toast(e.message, true); }
+    };
+  };
+
+  main.querySelectorAll("[data-exp-preset]").forEach((btn) => btn.onclick = () => {
+    main.querySelectorAll("[data-exp-preset]").forEach((b) => b.classList.toggle("active", b === btn));
+    const p = btn.dataset.expPreset;
+    const f = document.getElementById("exp-from");
+    const t = document.getElementById("exp-to");
+    if (p === "today") { f.value = today; t.value = today; }
+    else if (p === "yesterday") { const y = shiftDateStr(today, -1); f.value = y; t.value = y; }
+    else if (p === "week") { f.value = weekAgo; t.value = today; }
+    else if (p === "month") { f.value = monthStart; t.value = today; }
+    loadExpenses();
+  });
+  document.getElementById("load-expenses").onclick = loadExpenses;
+  ["exp-from", "exp-to", "exp-category", "exp-dsr"].forEach((id) => { document.getElementById(id).onchange = loadExpenses; });
+  await loadExpenses();
+}
 async function showBill(main) {
   const [{ shops }, { products }] = await Promise.all([api("/api/shops"), api("/api/products")]);
   state.lines = state.lines.length ? state.lines : [{ productId: "", cartons: 0, pieces: 1, quantity: 1, unitRate: "0", discountAmount: "0", schemeEnabled: false }];
   const shopOptions = `<option value="">Choose shop…</option>${shops.map((s) => `<option value="${esc(s.id)}" ${state.preloadShopId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}`;
-  const productOptions = (selected = "") => `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}" ${selected === p.id ? "selected" : ""}>${esc(p.brand.name)} · ${esc(p.name)}</option>`).join("")}`;
+  const productOptions = (selected = "") => `<option value="">Choose product…</option>${products.map((p) => `<option value="${esc(p.id)}" ${selected === p.id ? "selected" : ""}>${esc(p.brand.name)} · ${esc(p.name)} [Stock: ${Number(p.stockQty || 0)} pc]</option>`).join("")}`;
   const getTaxRate = () => Math.max(0, Number(document.getElementById("taxPercent")?.value || 0));
   const getSchemeContext = () => {
     const schemeId = document.getElementById("bill-scheme")?.value || "";
