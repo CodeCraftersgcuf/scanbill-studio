@@ -4,6 +4,7 @@ import { calculateCashTotal, calculateInvoice, decimalString } from "../src/core
 import { parseBillText } from "../src/core/ocr.js";
 import { PDF_CATALOG_META, PDF_MASTER_CATALOG } from "../src/core/pdfCatalog.js";
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_KEYS, piecesToCartonsPieces, stockStatus } from "../src/core/inventory.js";
+import { EXCEL_STOCK_SHEET, EXCEL_STOCK_SHEET_META } from "../src/core/stockSheet.js";
 
 test("invoice totals use integer-cent rounding and place tax on gross", () => {
   const result = calculateInvoice([
@@ -137,5 +138,23 @@ test("inventory helpers convert positive, zero, and negative piece counts cleanl
   assert.equal(stockStatus(5, 0), "in_stock");
   assert.equal(EXPENSE_CATEGORIES.length, EXPENSE_CATEGORY_KEYS.length);
   assert.ok(EXPENSE_CATEGORY_KEYS.includes("fuel"));
+});
+
+test("Excel 27-Dec-2026 stock sheet has all 45 SKUs matching exact totals", () => {
+  assert.equal(EXCEL_STOCK_SHEET.length, 45);
+  assert.equal(new Set(EXCEL_STOCK_SHEET.map((r) => r.sku)).size, 45);
+  const opening = EXCEL_STOCK_SHEET.reduce((t, r) => t + r.openingQty, 0);
+  const sale = EXCEL_STOCK_SHEET.reduce((t, r) => t + r.saleQty, 0);
+  const closing = EXCEL_STOCK_SHEET.reduce((t, r) => t + r.closingQty, 0);
+  const cartons = EXCEL_STOCK_SHEET.reduce((t, r) => t + r.closingQty / r.piecesPerCarton, 0);
+  const tons = EXCEL_STOCK_SHEET.reduce((t, r) => t + (r.closingQty * Number(r.netWeight)) / 1000, 0);
+  assert.equal(opening, EXCEL_STOCK_SHEET_META.totalOpening);
+  assert.equal(sale, EXCEL_STOCK_SHEET_META.totalSale);
+  assert.equal(closing, EXCEL_STOCK_SHEET_META.totalClosing);
+  assert.equal(Math.round(cartons), EXCEL_STOCK_SHEET_META.totalCartons);
+  assert.equal(tons.toFixed(2), EXCEL_STOCK_SHEET_META.totalTons);
+  for (const r of EXCEL_STOCK_SHEET) {
+    assert.equal(r.openingQty + r.receivedQty - r.transferOutQty - r.saleQty, r.closingQty);
+  }
 });
 

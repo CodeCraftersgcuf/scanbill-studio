@@ -504,43 +504,57 @@ function stockBadge(status) {
 function movementLabel(type) {
   const map = {
     opening: ["cleared", "Opening"],
-    stock_in: ["cleared", "Stock in"],
+    stock_in: ["cleared", "Received Co."],
     return_in: ["cleared", "Return in"],
+    transfer_out: ["pending", "Transfer out"],
     sale: ["picklist", "Sale out"],
     picklist_out: ["picklist", "Pick list out"],
     damage: ["negative", "Damage"],
-    adjustment: ["pending", "Adjustment"],
+    adjustment: ["pending", "Manual edit"],
   };
   const [cls, label] = map[type] || ["pending", type];
   return statusBadge(cls, label);
 }
 
 async function showInventory(main) {
-  const data = await api("/api/inventory");
+  const selectedDate = state.inventoryDate || dateInput();
+  const data = await api(`/api/inventory?date=${encodeURIComponent(selectedDate)}`);
   const { summary, items, movements } = data;
   const brands = [...new Set(items.map((p) => p.brand))].sort();
   let activeTab = state.inventoryTab || "stock";
 
-  const headActions = `<div class="actions">
-    <a class="btn secondary small" href="/api/inventory/export.csv">Export CSV</a>
-    <a class="btn secondary small" href="/api/inventory/export.pdf" target="_blank" rel="noopener">Print PDF</a>
-    ${isManager() ? `<button type="button" class="btn secondary small" id="bulk-opening-btn">Bulk Opening Stock</button>` : ""}
-    ${canCollect() ? `<button type="button" class="btn small" id="stock-in-btn">+ Stock In</button>` : ""}
+  const headActions = `<div class="toolbar">
+    <div class="date-nav">
+      <button type="button" class="btn secondary small" id="inv-prev-day" title="Previous day">←</button>
+      <input type="date" id="inv-date" value="${esc(selectedDate)}" aria-label="Stock date">
+      <button type="button" class="btn secondary small" id="inv-today">Today</button>
+      <button type="button" class="btn secondary small" id="inv-next-day" title="Next day">→</button>
+    </div>
+    ${canCollect() ? `<button type="button" class="btn small" id="stock-in-btn">+ Received Co.</button><button type="button" class="btn secondary small" id="transfer-out-btn">Transfer Out</button>` : ""}
+    ${isManager() ? `<button type="button" class="btn secondary small" id="bulk-opening-btn">Bulk Edit Stock</button><button type="button" class="btn secondary small" id="sync-excel-stock-btn">Sync 27-Dec Excel (45)</button>` : ""}
+    <a class="btn secondary small" href="/api/inventory/export.csv?date=${encodeURIComponent(selectedDate)}">CSV</a>
+    <a class="btn secondary small" href="/api/inventory/export.pdf?date=${encodeURIComponent(selectedDate)}" target="_blank" rel="noopener">PDF</a>
   </div>`;
 
-  main.innerHTML = `${pageHead("Inventory", `${summary.skuCount} SKUs tracked automatically on billing, pick lists & returns`, headActions)}
+  main.innerHTML = `${pageHead("Inventory", `${selectedDate} · ${summary.skuCount} SKUs · instant edit (no approval needed)`, headActions)}
     <div class="grid kpi-grid report-kpi-grid">
-      <div class="kpi"><div class="kpi-label">Total Stock Value</div><div class="kpi-value mono">${money(summary.totalValue)}</div><div class="kpi-foot">Valued at Net PC rate</div></div>
-      <div class="kpi"><div class="kpi-label">Total Units</div><div class="kpi-value mono">${Number(summary.totalPieces || 0).toLocaleString("en-PK")} pc</div><div class="kpi-foot">${summary.skuCount} active SKUs</div></div>
-      <div class="kpi"><div class="kpi-label">Low Stock</div><div class="kpi-value mono" style="color:${summary.lowStockCount > 0 ? "var(--amber)" : ""}">${summary.lowStockCount}</div><div class="kpi-foot">At or below reorder level</div></div>
-      <div class="kpi"><div class="kpi-label">Out of Stock</div><div class="kpi-value mono" style="color:${summary.outOfStockCount > 0 ? "var(--amber)" : ""}">${summary.outOfStockCount}</div><div class="kpi-foot">Zero pieces on hand</div></div>
-      <div class="kpi"><div class="kpi-label">Deficit (Negative)</div><div class="kpi-value mono" style="color:${summary.negativeStockCount > 0 ? "var(--red)" : ""}">${summary.negativeStockCount}</div><div class="kpi-foot">Needs stock count</div></div>
+      <div class="kpi"><div class="kpi-label">Closing Stock (PC)</div><div class="kpi-value mono">${Number(summary.totalClosing || 0).toLocaleString("en-PK")}</div><div class="kpi-foot">Opening: ${Number(summary.totalOpening || 0).toLocaleString("en-PK")} pc</div></div>
+      <div class="kpi"><div class="kpi-label">Closing Cartons</div><div class="kpi-value mono">${Number(summary.totalCartons || 0).toLocaleString("en-PK")}</div><div class="kpi-foot">${summary.skuCount} active SKUs</div></div>
+      <div class="kpi"><div class="kpi-label">Total Weight</div><div class="kpi-value mono">${esc(summary.totalTons)} Tons</div><div class="kpi-foot">Net product weight</div></div>
+      <div class="kpi"><div class="kpi-label">Stock Value</div><div class="kpi-value mono">${money(summary.totalValue)}</div><div class="kpi-foot">Valued at Net PC rate</div></div>
+      <div class="kpi"><div class="kpi-label">Day Movement</div><div class="kpi-value mono" style="font-size:16px">-${Number(summary.totalSale || 0).toLocaleString("en-PK")} sold</div><div class="kpi-foot">+${Number(summary.totalReceived || 0).toLocaleString("en-PK")} rec · -${Number(summary.totalTransfer || 0).toLocaleString("en-PK")} trf</div></div>
     </div>
     <div class="report-tabs" role="tablist" aria-label="Inventory view">
-      <button type="button" class="report-tab" data-inv-tab="stock">Stock on hand</button>
-      <button type="button" class="report-tab" data-inv-tab="movements">Stock movements</button>
+      <button type="button" class="report-tab" data-inv-tab="stock">Stock Sheet</button>
+      <button type="button" class="report-tab" data-inv-tab="movements">Stock History</button>
     </div>
     <div id="inventory-body"></div>`;
+
+  const setInvDate = (next) => { state.inventoryDate = next || dateInput(); renderPage(); };
+  document.getElementById("inv-date").onchange = (e) => setInvDate(e.target.value);
+  document.getElementById("inv-prev-day").onclick = () => setInvDate(shiftDateStr(selectedDate, -1));
+  document.getElementById("inv-next-day").onclick = () => setInvDate(shiftDateStr(selectedDate, 1));
+  document.getElementById("inv-today").onclick = () => setInvDate(dateInput());
 
   const renderTab = () => {
     state.inventoryTab = activeTab;
@@ -549,10 +563,10 @@ async function showInventory(main) {
     if (activeTab === "stock") {
       const brandOpts = `<option value="">All brands</option>${brands.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join("")}`;
       const statusOpts = `<option value="">All statuses</option><option value="in_stock">In stock</option><option value="low">Low stock</option><option value="out">Out of stock</option><option value="negative">Deficit</option>`;
-      bodyEl.innerHTML = panel("Stock on hand", `<div class="table-toolbar" style="flex-wrap:wrap;gap:8px">
+      bodyEl.innerHTML = panel(`Stock Sheet · ${selectedDate}`, `<div class="table-toolbar" style="flex-wrap:wrap;gap:8px">
         <input type="search" id="inv-search" class="search-input" placeholder="Search SKU, brand, product…">
-        <select id="inv-brand-filter" style="max-width:170px">${brandOpts}</select>
-        <select id="inv-status-filter" style="max-width:170px">${statusOpts}</select>
+        <select id="inv-brand-filter" style="max-width:160px">${brandOpts}</select>
+        <select id="inv-status-filter" style="max-width:160px">${statusOpts}</select>
       </div><div id="inv-stock-table"></div>`);
       const renderStockRows = () => {
         const q = (document.getElementById("inv-search").value || "").trim().toLowerCase();
@@ -564,25 +578,35 @@ async function showInventory(main) {
           if (!q) return true;
           return `${r.sku} ${r.brand} ${r.name}`.toLowerCase().includes(q);
         });
-        const totPc = filtered.reduce((t, r) => t + r.stockQty, 0);
-        const totVal = filtered.reduce((t, r) => t + Number(r.stockValue || 0), 0);
+        const sumF = (k) => filtered.reduce((t, r) => t + Number(r[k] || 0), 0);
+        const totCs = Math.round(filtered.reduce((t, r) => t + Number(r.closingCartonsExact || 0), 0));
+        const totTons = filtered.reduce((t, r) => t + Number(r.tons || 0), 0);
         const rows = filtered.map((r) => `<tr>
-          <td class="mono">${esc(r.sku)}</td>
-          <td>${esc(r.brand)}</td>
-          <td><strong>${esc(r.name)}</strong><div class="muted" style="font-size:11px">${r.piecesPerCarton} pcs/CS</div></td>
-          <td class="num">${r.cartons} CS · ${r.loosePieces} PC</td>
-          <td class="num"><strong style="color:${r.stockQty < 0 ? "var(--red)" : ""}">${r.stockQty}</strong></td>
-          <td class="num">${r.reorderLevel || "—"}</td>
-          <td class="num">${money(r.netRate)}</td>
-          <td class="num"><strong>${money(r.stockValue)}</strong></td>
-          <td>${stockBadge(r.status)}</td>
+          <td><strong>${esc(r.name)}</strong><div class="muted" style="font-size:11px"><span class="mono">${esc(r.sku)}</span> · ${esc(r.brand)} · ${r.piecesPerCarton} pcs/CS</div></td>
+          <td class="num">${Number(r.openingQty || 0).toLocaleString("en-PK")}</td>
+          <td class="num">${r.receivedCompany > 0 ? `<span class="inv-delta-pos">+${r.receivedCompany.toLocaleString("en-PK")}</span>` : "—"}</td>
+          <td class="num">${r.transferOut > 0 ? `<span style="color:var(--amber)">${r.transferOut.toLocaleString("en-PK")}</span>` : "—"}</td>
+          <td class="num">${r.saleQty > 0 ? `<span class="inv-delta-neg">${r.saleQty.toLocaleString("en-PK")}</span>` : "—"}</td>
+          <td class="num"><strong style="color:${r.closingQty < 0 ? "var(--red)" : ""}">${Number(r.closingQty || 0).toLocaleString("en-PK")}</strong></td>
+          <td class="num"><strong>${Number(r.closingCartons || 0).toLocaleString("en-PK")}</strong></td>
+          <td class="num">${Number(r.tons || 0) > 0 ? Number(r.tons).toFixed(2) : "—"}</td>
           <td><div class="actions">
-            ${canCollect() ? `<button class="btn secondary small" data-inv-adjust="${esc(r.id)}">Adjust</button>` : ""}
-            <button class="btn secondary small" data-inv-ledger="${esc(r.id)}">Ledger</button>
+            ${canCollect() ? `<button class="btn secondary small" data-inv-adjust="${esc(r.id)}">Edit</button>` : ""}
+            <button class="btn secondary small" data-inv-ledger="${esc(r.id)}">History</button>
           </div></td>
         </tr>`);
-        const foot = filtered.length ? `<tfoot><tr><td colspan="4"><strong>Total (${filtered.length} SKUs)</strong></td><td class="num"><strong>${totPc.toLocaleString("en-PK")}</strong></td><td colspan="2"></td><td class="num"><strong>${money(totVal)}</strong></td><td colspan="2"></td></tr></tfoot>` : "";
-        document.getElementById("inv-stock-table").innerHTML = `<div class="scroll-table"><table><thead><tr><th>SKU</th><th>Brand</th><th>Product</th><th class="num">CS / PC</th><th class="num">Total PC</th><th class="num">Reorder</th><th class="num">Net PC</th><th class="num">Value</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td class="empty" colspan="10">No products match filters.</td></tr>`}</tbody>${foot}</table></div>`;
+        const foot = filtered.length ? `<tfoot><tr>
+          <td><strong>Total Stock (${filtered.length} SKUs)</strong></td>
+          <td class="num"><strong>${sumF("openingQty").toLocaleString("en-PK")}</strong></td>
+          <td class="num"><strong>${sumF("receivedCompany").toLocaleString("en-PK")}</strong></td>
+          <td class="num"><strong>${sumF("transferOut").toLocaleString("en-PK")}</strong></td>
+          <td class="num"><strong>${sumF("saleQty").toLocaleString("en-PK")}</strong></td>
+          <td class="num"><strong>${sumF("closingQty").toLocaleString("en-PK")}</strong></td>
+          <td class="num"><strong>${totCs.toLocaleString("en-PK")}</strong></td>
+          <td class="num"><strong>${totTons.toFixed(2)}</strong></td>
+          <td></td>
+        </tr></tfoot>` : "";
+        document.getElementById("inv-stock-table").innerHTML = `<div class="scroll-table"><table><thead><tr><th>SKU Description</th><th class="num">Opening (PC)</th><th class="num">Received Co.</th><th class="num">Transfer Out</th><th class="num">Sale (PC)</th><th class="num">Closing (PC)</th><th class="num">Closing (CS)</th><th class="num">Tons</th><th>Actions</th></tr></thead><tbody>${rows.length ? rows.join("") : `<tr><td class="empty" colspan="9">No products match filters.</td></tr>`}</tbody>${foot}</table></div>`;
         bindRowActions();
       };
       document.getElementById("inv-search").oninput = renderStockRows;
@@ -592,8 +616,8 @@ async function showInventory(main) {
       return;
     }
 
-    const typeOpts = `<option value="">All types</option><option value="opening">Opening</option><option value="stock_in">Stock in</option><option value="sale">Sale out</option><option value="picklist_out">Pick list out</option><option value="return_in">Return in</option><option value="damage">Damage</option><option value="adjustment">Adjustment</option>`;
-    bodyEl.innerHTML = panel(`Stock movements (latest ${movements.length})`, `<div class="table-toolbar" style="flex-wrap:wrap;gap:8px">
+    const typeOpts = `<option value="">All types</option><option value="opening">Opening</option><option value="stock_in">Received Co.</option><option value="transfer_out">Transfer out</option><option value="sale">Sale out</option><option value="picklist_out">Pick list out</option><option value="return_in">Return in</option><option value="damage">Damage</option><option value="adjustment">Manual edit</option>`;
+    bodyEl.innerHTML = panel(`Stock History (latest ${movements.length})`, `<div class="table-toolbar" style="flex-wrap:wrap;gap:8px">
       <input type="search" id="mov-search" class="search-input" placeholder="Search SKU, product, note, staff…">
       <select id="mov-type-filter" style="max-width:170px">${typeOpts}</select>
     </div><div id="inv-mov-table"></div>`);
@@ -627,20 +651,21 @@ async function showInventory(main) {
     main.querySelectorAll("[data-inv-adjust]").forEach((btn) => btn.onclick = () => {
       const item = items.find((x) => x.id === btn.dataset.invAdjust);
       if (!item) return;
-      const body = openModal(`Adjust stock · ${item.name}`, `<div class="return-bill-meta">
+      const body = openModal(`Edit stock · ${item.name}`, `<div class="return-bill-meta">
         <div><span>SKU</span><strong class="mono">${esc(item.sku)}</strong></div>
-        <div><span>Current Stock</span><strong>${item.stockQty} pc</strong></div>
+        <div><span>Current Stock</span><strong>${item.stockQty.toLocaleString("en-PK")} pc</strong></div>
         <div><span>Pcs / CS</span><strong>${item.piecesPerCarton}</strong></div>
-        <div><span>Net PC Rate</span><strong class="mono">${money(item.netRate)}</strong></div>
+        <div><span>Weight / PC</span><strong>${item.netWeight ? `${item.netWeight} kg` : "—"}</strong></div>
       </div>
       <form id="inv-adjust-form" class="form-grid">
-        ${select("Action", "mode", `<option value="set">Set exact count</option><option value="add">Add stock (+)</option><option value="remove">Remove stock (-)</option><option value="damage">Damage / Expired write-off (-)</option>`, true)}
+        ${select("Action", "mode", `<option value="set">Set exact closing count</option><option value="add">Add Received Company (+)</option><option value="transfer">Transfer Out (-)</option><option value="remove">Remove stock (-)</option><option value="damage">Damage write-off (-)</option>`, true)}
         ${input("Quantity (pieces)", "quantity", "number", String(Math.max(0, item.stockQty)), 'min="0" step="1" required')}
-        ${input("Reorder alert level (pc)", "reorderLevel", "number", String(item.reorderLevel || 0), 'min="0" step="1"')}
-        ${input("Note / reason", "note", "text", "", 'placeholder="Count correction, damaged pack…" maxlength="300"')}
+        ${input("Date", "occurredAt", "date", selectedDate, "required")}
+        ${input("Reorder alert (pc)", "reorderLevel", "number", String(item.reorderLevel || 0), 'min="0" step="1"')}
+        <div class="span-2">${input("Note / destination", "note", "text", "", 'placeholder="Company invoice, Transfer to Pensara, count fix…" maxlength="300"')}</div>
         <div class="span-2 actions" style="margin-top:8px;justify-content:flex-end">
           <button type="button" class="btn secondary" data-close-modal>Cancel</button>
-          <button type="submit" class="btn">Save adjustment</button>
+          <button type="submit" class="btn">Save immediately</button>
         </div>
       </form>`);
       body.querySelector("[data-close-modal]").onclick = closeModal;
@@ -654,6 +679,7 @@ async function showInventory(main) {
               productId: item.id,
               mode: fd.get("mode"),
               quantity: Number(fd.get("quantity") || 0),
+              occurredAt: fd.get("occurredAt"),
               reorderLevel: Number(fd.get("reorderLevel") || 0),
               note: fd.get("note") || "",
             },
@@ -669,16 +695,31 @@ async function showInventory(main) {
       try {
         const res = await api(`/api/inventory/${encodeURIComponent(btn.dataset.invLedger)}/movements`);
         const rows = res.movements.map((m) => `<tr><td>${dateText(m.occurredAt)}</td><td>${movementLabel(m.type)}</td><td class="num"><strong class="${m.quantityDelta > 0 ? "inv-delta-pos" : "inv-delta-neg"}">${m.quantityDelta > 0 ? "+" : ""}${m.quantityDelta}</strong></td><td class="num">${m.balanceAfter}</td><td class="num">${money(m.unitCost)}</td><td>${esc(m.note || "—")}</td><td>${esc(m.actor)}</td></tr>`);
-        openModal(`Stock ledger · ${res.product.name} (${res.product.stockQty} pc)`, table(["Date", "Type", "Delta", "Balance", "Unit Cost", "Note", "By"], rows, "No movements for this product yet."), { wide: true });
+        openModal(`Stock history · ${res.product.name} (${res.product.stockQty.toLocaleString("en-PK")} pc)`, table(["Date", "Type", "Delta", "Balance", "Unit Cost", "Note", "By"], rows, "No movements for this product yet."), { wide: true });
       } catch (e) { toast(e.message, true); }
     });
   };
 
   main.querySelectorAll("[data-inv-tab]").forEach((b) => b.onclick = () => { activeTab = b.dataset.invTab; renderTab(); });
 
+  const syncExcelBtn = document.getElementById("sync-excel-stock-btn");
+  if (syncExcelBtn) syncExcelBtn.onclick = async () => {
+    if (!confirm("Load all 45 SKUs and exact 27-Dec-2026 Excel stock (249,970 closing pcs · 2,906 cartons · 18.23 tons)?\n\nExisting Rate Book prices will be preserved.")) return;
+    syncExcelBtn.disabled = true;
+    try {
+      const res = await api("/api/inventory/sync-excel-stock", { method: "POST" });
+      toast(`Synced ${res.syncedCount} SKUs (${res.totalClosing.toLocaleString("en-PK")} pcs · ${res.totalTons} Tons)`);
+      state.inventoryDate = res.date;
+      renderPage();
+    } catch (e) {
+      toast(e.message, true);
+      syncExcelBtn.disabled = false;
+    }
+  };
+
   const stockInBtn = document.getElementById("stock-in-btn");
   if (stockInBtn) stockInBtn.onclick = () => {
-    const prodOpts = `<option value="">Choose product…</option>${items.map((p) => `<option value="${esc(p.id)}" data-pcs="${p.piecesPerCarton}" data-rate="${esc(p.netRate)}">${esc(p.brand)} · ${esc(p.name)} (${esc(p.sku)})</option>`).join("")}`;
+    const prodOpts = `<option value="">Choose product…</option>${items.map((p) => `<option value="${esc(p.id)}" data-pcs="${p.piecesPerCarton}" data-rate="${esc(p.netRate)}">${esc(p.name)} (${esc(p.sku)})</option>`).join("")}`;
     const lineHtml = () => `<div class="stock-in-row">
       <select data-si-field="productId">${prodOpts}</select>
       <input type="number" min="0" step="1" value="0" data-si-field="cartons" aria-label="Cartons">
@@ -686,10 +727,10 @@ async function showInventory(main) {
       <input type="number" min="0" step="0.01" value="0" data-si-field="unitCost" aria-label="Unit cost">
       <button type="button" class="btn danger small" data-si-remove title="Remove">×</button>
     </div>`;
-    const body = openModal("Receive Stock In", `<form id="stock-in-form">
+    const body = openModal("Received Stock (Company)", `<form id="stock-in-form">
       <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:12px">
-        ${input("Date", "occurredAt", "date", dateInput(), "required")}
-        ${input("Supplier / Invoice Ref", "supplierRef", "text", "", 'placeholder="Optional ref no." maxlength="120"')}
+        ${input("Date", "occurredAt", "date", selectedDate, "required")}
+        ${input("Company Invoice Ref", "supplierRef", "text", "", 'placeholder="Optional ref no." maxlength="120"')}
         ${input("Notes", "note", "text", "", 'placeholder="Received at warehouse" maxlength="300"')}
       </div>
       <div class="panel-head" style="margin-bottom:6px">
@@ -700,7 +741,7 @@ async function showInventory(main) {
       <div id="si-lines">${lineHtml()}</div>
       <div class="actions" style="margin-top:14px;justify-content:flex-end">
         <button type="button" class="btn secondary" data-close-modal>Cancel</button>
-        <button type="submit" class="btn" id="si-submit">Save Stock In</button>
+        <button type="submit" class="btn" id="si-submit">Save Received Stock</button>
       </div>
     </form>`, { wide: true });
     body.querySelector("[data-close-modal]").onclick = closeModal;
@@ -734,15 +775,64 @@ async function showInventory(main) {
       try {
         const res = await api("/api/inventory/stock-in", {
           method: "POST",
-          body: {
-            occurredAt: fd.get("occurredAt"),
-            supplierRef: fd.get("supplierRef") || "",
-            note: fd.get("note") || "",
-            items: rows,
-          },
+          body: { occurredAt: fd.get("occurredAt"), supplierRef: fd.get("supplierRef") || "", note: fd.get("note") || "", items: rows },
         });
         closeModal();
-        toast(`Stock received: ${res.totalAdded} pcs across ${res.linesRecorded} SKUs`);
+        toast(`Stock received: +${res.totalAdded.toLocaleString("en-PK")} pcs across ${res.linesRecorded} SKUs`);
+        renderPage();
+      } catch (e) { toast(e.message, true); submit.disabled = false; }
+    };
+  };
+
+  const transferBtn = document.getElementById("transfer-out-btn");
+  if (transferBtn) transferBtn.onclick = () => {
+    const prodOpts = `<option value="">Choose product…</option>${items.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.sku)}) · ${p.stockQty} pc</option>`).join("")}`;
+    const lineHtml = () => `<div class="stock-in-row" style="grid-template-columns:minmax(220px,2.8fr) 86px 86px 36px">
+      <select data-tr-field="productId">${prodOpts}</select>
+      <input type="number" min="0" step="1" value="0" data-tr-field="cartons" aria-label="Cartons">
+      <input type="number" min="0" step="1" value="1" data-tr-field="pieces" aria-label="Pieces">
+      <button type="button" class="btn danger small" data-tr-remove title="Remove">×</button>
+    </div>`;
+    const body = openModal("Transfer Out Stock", `<form id="transfer-out-form">
+      <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:12px">
+        ${input("Date", "occurredAt", "date", selectedDate, "required")}
+        ${input("Destination", "destination", "text", "Pensara", 'required maxlength="120"')}
+        ${input("Notes", "note", "text", "", 'placeholder="Optional note" maxlength="300"')}
+      </div>
+      <div class="panel-head" style="margin-bottom:6px">
+        <h2 style="font-size:14px">Products transferred</h2>
+        <button type="button" class="btn secondary small" id="tr-add-line">+ Add row</button>
+      </div>
+      <div class="stock-in-head" style="grid-template-columns:minmax(220px,2.8fr) 86px 86px 36px"><span>Product</span><span style="text-align:right">CS</span><span style="text-align:right">PC</span><span></span></div>
+      <div id="tr-lines">${lineHtml()}</div>
+      <div class="actions" style="margin-top:14px;justify-content:flex-end">
+        <button type="button" class="btn secondary" data-close-modal>Cancel</button>
+        <button type="submit" class="btn" id="tr-submit">Save Transfer</button>
+      </div>
+    </form>`, { wide: true });
+    body.querySelector("[data-close-modal]").onclick = closeModal;
+    const linesWrap = body.querySelector("#tr-lines");
+    const bindTrRow = (row) => { row.querySelector("[data-tr-remove]").onclick = () => { if (linesWrap.children.length > 1) row.remove(); }; };
+    linesWrap.querySelectorAll(".stock-in-row").forEach(bindTrRow);
+    body.querySelector("#tr-add-line").onclick = () => { linesWrap.insertAdjacentHTML("beforeend", lineHtml()); bindTrRow(linesWrap.lastElementChild); };
+    body.querySelector("#transfer-out-form").onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = body.querySelector("#tr-submit");
+      submit.disabled = true;
+      const rows = [...linesWrap.querySelectorAll(".stock-in-row")].map((row) => ({
+        productId: row.querySelector('[data-tr-field="productId"]').value,
+        cartons: Number(row.querySelector('[data-tr-field="cartons"]').value || 0),
+        pieces: Number(row.querySelector('[data-tr-field="pieces"]').value || 0),
+      })).filter((r) => r.productId && (r.cartons > 0 || r.pieces > 0));
+      if (!rows.length) { toast("Select at least one product with quantity > 0", true); submit.disabled = false; return; }
+      const fd = new FormData(event.currentTarget);
+      try {
+        const res = await api("/api/inventory/transfer-out", {
+          method: "POST",
+          body: { occurredAt: fd.get("occurredAt"), destination: fd.get("destination") || "Pensara", note: fd.get("note") || "", items: rows },
+        });
+        closeModal();
+        toast(`Transferred -${res.totalTransferred.toLocaleString("en-PK")} pcs to ${res.destination}`);
         renderPage();
       } catch (e) { toast(e.message, true); submit.disabled = false; }
     };
@@ -750,8 +840,8 @@ async function showInventory(main) {
 
   const bulkBtn = document.getElementById("bulk-opening-btn");
   if (bulkBtn) bulkBtn.onclick = () => {
-    const body = openModal("Bulk Opening Stock & Reorder Levels", `<form id="bulk-opening-form">
-      <div class="field" style="margin-bottom:10px">${input("Note (optional)", "note", "text", "Opening warehouse count", 'maxlength="300"')}</div>
+    const body = openModal("Bulk Edit Stock & Reorder Levels", `<form id="bulk-opening-form">
+      <div class="field" style="margin-bottom:10px">${input("Note (optional)", "note", "text", "Warehouse stock count", 'maxlength="300"')}</div>
       <div class="bulk-stock-table">
         <table>
           <thead><tr><th>SKU</th><th>Product</th><th class="num" style="width:110px">Current PC</th><th class="num" style="width:120px">New Stock PC</th><th class="num" style="width:120px">Reorder Level</th></tr></thead>
@@ -768,7 +858,7 @@ async function showInventory(main) {
       </div>
       <div class="actions" style="margin-top:14px;justify-content:flex-end">
         <button type="button" class="btn secondary" data-close-modal>Cancel</button>
-        <button type="submit" class="btn" id="bulk-save-btn">Save Opening Stock</button>
+        <button type="submit" class="btn" id="bulk-save-btn">Save All Changes</button>
       </div>
     </form>`, { wide: true });
     body.querySelector("[data-close-modal]").onclick = closeModal;
@@ -784,7 +874,7 @@ async function showInventory(main) {
       try {
         const res = await api("/api/inventory/opening-bulk", {
           method: "POST",
-          body: { note: body.querySelector('[name="note"]').value || "Opening stock update", items: rows },
+          body: { note: body.querySelector('[name="note"]').value || "Bulk stock edit", items: rows },
         });
         closeModal();
         toast(`Updated ${res.stockUpdated} stock balances and ${res.reorderUpdated} reorder levels`);
@@ -2370,6 +2460,7 @@ async function showReports(main) {
       <button type="button" class="report-tab" data-view="sku">SKU-wise</button>
       <button type="button" class="report-tab" data-view="daily">Daily</button>
       <button type="button" class="report-tab" data-view="invoices">Invoices</button>
+      <button type="button" class="report-tab" data-view="stock">Stock Sheet</button>
     </div>
     <div id="report-output"></div>`;
 
@@ -2433,6 +2524,26 @@ async function showReports(main) {
       const foot = `<tr><td colspan="3"><strong>Total (${skuRows.length} SKUs)</strong></td><td class="num"><strong>${sumInt(skuRows, "dispatchedQty")}</strong></td><td class="num"><strong>${sumInt(skuRows, "returnedQty")}</strong></td><td class="num"><strong>${sumInt(skuRows, "netQty")}</strong></td><td class="num">—</td><td class="num"><strong>${money(sumNum(skuRows, "billedAmount"))}</strong></td><td class="num"><strong>${money(sumNum(skuRows, "returnedAmount"))}</strong></td><td class="num"><strong>${money(sumNum(skuRows, "netSale"))}</strong></td></tr>`;
       out.innerHTML = `<div id="rep-sku-wrap">${panel(`SKU-wise Sales · ${rangeLabel}`, `<div class="table-toolbar"><input type="search" id="rep-sku-search" class="search-input" placeholder="Search SKU, brand, product…"></div>${wrapWithFoot(["SKU", "Brand", "Product", "Qty Out", "Returned", "Net Qty", "Net PC", "Billed", "Returns", "Net Sale"], rows, foot, "No SKU activity found for this range. (Note: deleted pick list imports don't have SKU rows.)")}`)}</div>`;
       bindSearch("rep-sku-search", document.getElementById("rep-sku-wrap"));
+      return;
+    }
+
+    if (activeView === "stock") {
+      const sheet = currentData.stockSheet || [];
+      const ss = currentData.stockSummary || {};
+      const rows = sheet.map((r) => `<tr>
+        <td><strong>${esc(r.name)}</strong><div class="muted" style="font-size:11px"><span class="mono">${esc(r.sku)}</span> · ${esc(r.brand)}</div></td>
+        <td class="num">${Number(r.openingQty || 0).toLocaleString("en-PK")}</td>
+        <td class="num">${r.receivedCompany > 0 ? `<span class="inv-delta-pos">+${r.receivedCompany.toLocaleString("en-PK")}</span>` : "—"}</td>
+        <td class="num">${r.transferOut > 0 ? `<span style="color:var(--amber)">${r.transferOut.toLocaleString("en-PK")}</span>` : "—"}</td>
+        <td class="num">${r.saleQty > 0 ? `<span class="inv-delta-neg">${r.saleQty.toLocaleString("en-PK")}</span>` : "—"}</td>
+        <td class="num"><strong>${Number(r.closingQty || 0).toLocaleString("en-PK")}</strong></td>
+        <td class="num"><strong>${Number(r.closingCartons || 0).toLocaleString("en-PK")}</strong></td>
+        <td class="num">${Number(r.tons || 0) > 0 ? Number(r.tons).toFixed(2) : "—"}</td>
+        <td class="num"><strong>${money(r.stockValue)}</strong></td>
+      </tr>`);
+      const foot = `<tr><td><strong>Total (${ss.skuCount || sheet.length} SKUs)</strong></td><td class="num"><strong>${Number(ss.totalOpening || 0).toLocaleString("en-PK")}</strong></td><td class="num"><strong>${Number(ss.totalReceived || 0).toLocaleString("en-PK")}</strong></td><td class="num"><strong>${Number(ss.totalTransfer || 0).toLocaleString("en-PK")}</strong></td><td class="num"><strong>${Number(ss.totalSale || 0).toLocaleString("en-PK")}</strong></td><td class="num"><strong>${Number(ss.totalClosing || 0).toLocaleString("en-PK")}</strong></td><td class="num"><strong>${Number(ss.totalCartons || 0).toLocaleString("en-PK")}</strong></td><td class="num"><strong>${esc(ss.totalTons || "0.00")}</strong></td><td class="num"><strong>${money(ss.totalValue)}</strong></td></tr>`;
+      out.innerHTML = `<div id="rep-stock-wrap">${panel(`Stock Sheet · ${rangeLabel}`, `<div class="table-toolbar"><input type="search" id="rep-stock-search" class="search-input" placeholder="Search SKU, brand, product…"></div>${wrapWithFoot(["SKU Description", "Opening (PC)", "Received Co.", "Transfer Out", "Sale (PC)", "Closing (PC)", "Closing (CS)", "Tons", "Value"], rows, foot, "No stock items found.")}`)}</div>`;
+      bindSearch("rep-stock-search", document.getElementById("rep-stock-wrap"));
       return;
     }
 

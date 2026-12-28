@@ -18,6 +18,7 @@ import { calculateCashTotal, calculateInvoice, decimalString } from "./core/mone
 import { extractText, parseBillText, parsePickListText, sha256File } from "./core/ocr.js";
 import { PDF_CATALOG_META, PDF_MASTER_CATALOG } from "./core/pdfCatalog.js";
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_KEYS, piecesToCartonsPieces, stockStatus } from "./core/inventory.js";
+import { EXCEL_STOCK_SHEET, EXCEL_STOCK_SHEET_META } from "./core/stockSheet.js";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const app = express();
@@ -1505,6 +1506,49 @@ app.post("/api/returns/picklist/:importId/confirm-sale", requireAuth, requireRol
     ]);
     const prevReturned = new Prisma.Decimal(existingReturns._sum.totalAmount || 0);
     const prevPaid = new Prisma.Decimal(existingPaid._sum.amount || 0);
+    const existingPickStockCount = await tx.stockMovement.count({
+      where: { referenceType: "picklist", referenceId: importId, type: "picklist_out" },
+    });
+    if (existingPickStockCount === 0) {
+      const directImp = await tx.documentImport.findUnique({ where: { id: importId }, select: { id: true, originalName: true, parsedData: true, createdAt: true } });
+      const recentImps = directImp ? [] : await tx.documentImport.findMany({ select: { id: true, originalName: true, parsedData: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 50 });
+      const matchedImp = directImp || findMatchingPickImport(importId, invoices, null, recentImps);
+      const pickRows = Array.isArray(matchedImp?.parsedData?.items) ? matchedImp.parsedData.items : [];
+      if (pickRows.length > 0) {
+        const allProds = await tx.product.findMany({
+          include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+          orderBy: [{ active: "desc" }, { name: "asc" }],
+        });
+        const skuMap = new Map();
+        const nameMap = new Map();
+        for (const p of allProds) {
+          const sk = String(p.sku || "").trim().toUpperCase();
+          const nk = String(p.name || "").trim().toLowerCase();
+          if (sk && !skuMap.has(sk)) skuMap.set(sk, p);
+          if (nk && !nameMap.has(nk)) nameMap.set(nk, p);
+        }
+        const pickLabel = String(matchedImp?.parsedData?.picklistNo || extractPicklistNoFromGroup(invoices) || importId).trim();
+        for (const row of pickRows) {
+          const prod = skuMap.get(String(row.productCode || "").trim().toUpperCase()) || nameMap.get(String(row.productName || "").trim().toLowerCase());
+          if (!prod) continue;
+          const totalOut = Math.max(0, Math.trunc(Number(row.cartons || 0))) * Number(prod.piecesPerCarton || 1) + Math.max(0, Math.trunc(Number(row.pieces || 0)));
+          if (totalOut > 0) {
+            const unitCost = Number(row.netRate || 0) > 0 ? Number(row.netRate) : Number(prod.rates?.[0]?.pieceRate || 0);
+            await recordStockMovement(tx, {
+              productId: prod.id,
+              type: "picklist_out",
+              quantityDelta: -totalOut,
+              unitCost,
+              referenceType: "picklist",
+              referenceId: importId,
+              note: `Confirmed pick list ${pickLabel}`,
+              createdById: actor.id,
+              occurredAt: invoices[0].postedAt,
+            });
+          }
+        }
+      }
+    }
     let newReturnTotal = new Prisma.Decimal(0);
     if (input.items.length > 0) {
       const byInvoice = new Map();
@@ -2559,6 +2603,7 @@ async function buildReportOverview(req) {
 
   const totalNet = Prisma.Decimal.max(0, totalBilled.minus(totalReturned));
   const totalPending = Prisma.Decimal.max(0, totalNet.minus(totalReceived));
+  const stockOverview = await buildInventoryOverview({ from, to, brandFilter });
 
   return {
     from: pakistanDateString(from),
@@ -2576,12 +2621,24 @@ async function buildReportOverview(req) {
     bySku,
     byDate,
     invoices: invoiceRows,
+    stockSheet: stockOverview.items,
+    stockSummary: stockOverview.summary,
   };
 }
 
 function formatReportTable(view, overview) {
   const sumDec = (rows, key) => rows.reduce((t, r) => t.plus(new Prisma.Decimal(r[key] || 0)), new Prisma.Decimal(0)).toFixed(2);
   const sumInt = (rows, key) => rows.reduce((t, r) => t + Number(r[key] || 0), 0);
+  if (view === "stock") {
+    const s = overview.stockSummary;
+    return {
+      title: "Stock Sheet Report",
+      filename: `scanbill-stock-sheet-${overview.from}-to-${overview.to}`,
+      headers: ["SKU", "Description", "Opening PC", "Received Co.", "Transfer Out", "Sale PC", "Closing PC", "Closing CS", "Tons", "Value"],
+      rows: (overview.stockSheet || []).map((r) => [r.sku, r.name, r.openingQty, r.receivedCompany, r.transferOut, r.saleQty, r.closingQty, r.closingCartons, r.tons, r.stockValue]),
+      totals: ["Total", `${s.skuCount} SKUs`, s.totalOpening, s.totalReceived, s.totalTransfer, s.totalSale, s.totalClosing, s.totalCartons, s.totalTons, s.totalValue],
+    };
+  }
   if (view === "dsr") {
     return {
       title: "DSR-wise Sales Report",
@@ -2653,14 +2710,14 @@ app.get("/api/reports/brands/daily", requireAuth, asyncRoute(async (req, res) =>
 }));
 function csvCell(value) { let safe = String(value ?? "").replaceAll("\r", " ").replaceAll("\n", " "); if (/^[=+@]/.test(safe) || (safe.startsWith("-") && !/^-?\d+(\.\d+)?$/.test(safe))) safe = `'${safe}`; return `"${safe.replaceAll('"', '""')}"`; }
 app.get("/api/reports/export.csv", requireAuth, asyncRoute(async (req, res) => {
-  const view = ["dsr", "sku", "daily", "invoices"].includes(String(req.query.view || "")) ? String(req.query.view) : "invoices";
+  const view = ["dsr", "sku", "daily", "invoices", "stock"].includes(String(req.query.view || "")) ? String(req.query.view) : "invoices";
   const overview = await buildReportOverview(req);
   const tableData = formatReportTable(view, overview);
   const lines = [tableData.headers, ...tableData.rows, tableData.totals];
   res.type("text/csv").setHeader("Content-Disposition", `attachment; filename=${tableData.filename}.csv`).send(lines.map((row) => row.map(csvCell).join(",")).join("\r\n"));
 }));
 app.get("/api/reports/export.pdf", requireAuth, asyncRoute(async (req, res) => {
-  const view = ["dsr", "sku", "daily", "invoices"].includes(String(req.query.view || "")) ? String(req.query.view) : "invoices";
+  const view = ["dsr", "sku", "daily", "invoices", "stock"].includes(String(req.query.view || "")) ? String(req.query.view) : "invoices";
   const overview = await buildReportOverview(req);
   const tableData = formatReportTable(view, overview);
   res.setHeader("Content-Type", "application/pdf");
@@ -2708,8 +2765,11 @@ app.get("/api/reports/export.pdf", requireAuth, asyncRoute(async (req, res) => {
   doc.end();
 }));
 
-async function buildInventoryOverview() {
-  const [products, movements] = await Promise.all([
+async function buildInventoryOverview({ from = null, to = null, brandFilter = null } = {}) {
+  const todayStr = pakistanDateString();
+  const rangeFrom = from || parseDate(todayStr, "date");
+  const rangeTo = to || parseDate(todayStr, "date", true);
+  const [products, rangeMovements, afterMovements, recentMovements] = await Promise.all([
     prisma.product.findMany({
       where: { active: true },
       include: {
@@ -2719,58 +2779,134 @@ async function buildInventoryOverview() {
       orderBy: [{ brand: { name: "asc" } }, { name: "asc" }],
     }),
     prisma.stockMovement.findMany({
+      where: { occurredAt: { gte: rangeFrom, lte: rangeTo } },
+      select: { productId: true, type: true, quantityDelta: true },
+    }),
+    prisma.stockMovement.groupBy({
+      by: ["productId"],
+      where: { occurredAt: { gt: rangeTo } },
+      _sum: { quantityDelta: true },
+    }),
+    prisma.stockMovement.findMany({
       include: {
         product: { select: { id: true, sku: true, name: true, brand: { select: { name: true } } } },
         createdBy: { select: { name: true } },
       },
       orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
-      take: 150,
+      take: 200,
     }),
   ]);
+  const afterByProd = new Map(afterMovements.map((r) => [r.productId, Number(r._sum.quantityDelta || 0)]));
+  const rangeByProd = new Map();
+  for (const m of rangeMovements) {
+    if (!rangeByProd.has(m.productId)) {
+      rangeByProd.set(m.productId, { receivedCompany: 0, transferOut: 0, grossSale: 0, returnIn: 0, openingInRange: 0, otherAdjust: 0 });
+    }
+    const b = rangeByProd.get(m.productId);
+    const d = Number(m.quantityDelta || 0);
+    if (m.type === "stock_in") b.receivedCompany += Math.max(0, d);
+    else if (m.type === "transfer_out") b.transferOut += Math.max(0, -d);
+    else if (m.type === "sale" || m.type === "picklist_out") b.grossSale += Math.max(0, -d);
+    else if (m.type === "return_in") b.returnIn += Math.max(0, d);
+    else if (m.type === "opening") b.openingInRange += d;
+    else b.otherAdjust += d;
+  }
+
   let totalValue = new Prisma.Decimal(0);
-  let totalPieces = 0;
+  let totalOpening = 0;
+  let totalReceived = 0;
+  let totalTransfer = 0;
+  let totalSale = 0;
+  let totalClosing = 0;
+  let totalCartonsExact = 0;
+  let totalTonsExact = 0;
   let lowStockCount = 0;
   let outOfStockCount = 0;
   let negativeStockCount = 0;
-  const items = products.map((p) => {
-    const stockQty = Number(p.stockQty || 0);
+
+  const filteredProducts = brandFilter
+    ? products.filter((p) => p.brand.name.toLowerCase() === brandFilter)
+    : products;
+
+  const items = filteredProducts.map((p) => {
+    const currentStock = Number(p.stockQty || 0);
+    const afterDelta = afterByProd.get(p.id) || 0;
+    const closingQty = currentStock - afterDelta;
+    const rb = rangeByProd.get(p.id) || { receivedCompany: 0, transferOut: 0, grossSale: 0, returnIn: 0, openingInRange: 0, otherAdjust: 0 };
+    const saleQty = Math.max(0, rb.grossSale - rb.returnIn);
+    const netInRange = rb.receivedCompany - rb.transferOut - rb.grossSale + rb.returnIn + rb.otherAdjust + rb.openingInRange;
+    const preRange = closingQty - netInRange;
+    const openingQty = preRange + rb.openingInRange;
+
     const reorderLevel = Number(p.reorderLevel || 0);
-    const pcsPerCs = Number(p.piecesPerCarton || 1);
+    const pcsPerCs = Math.max(1, Number(p.piecesPerCarton || 1));
+    const netWeightKg = Number(p.netWeight || 0);
     const netRate = new Prisma.Decimal(p.rates?.[0]?.pieceRate || 0);
-    const stockValue = stockQty > 0 ? netRate.mul(stockQty) : new Prisma.Decimal(0);
-    const { cartons, loosePieces } = piecesToCartonsPieces(stockQty, pcsPerCs);
-    const status = stockStatus(stockQty, reorderLevel);
+    const stockValue = closingQty > 0 ? netRate.mul(closingQty) : new Prisma.Decimal(0);
+    const { cartons, loosePieces } = piecesToCartonsPieces(closingQty, pcsPerCs);
+    const closingCartonsNum = closingQty / pcsPerCs;
+    const tonsNum = (closingQty * netWeightKg) / 1000;
+    const status = stockStatus(closingQty, reorderLevel);
+
     totalValue = totalValue.plus(stockValue);
-    totalPieces += stockQty;
+    totalOpening += openingQty;
+    totalReceived += rb.receivedCompany;
+    totalTransfer += rb.transferOut;
+    totalSale += saleQty;
+    totalClosing += closingQty;
+    totalCartonsExact += closingCartonsNum;
+    totalTonsExact += tonsNum;
     if (status === "low") lowStockCount += 1;
     if (status === "out") outOfStockCount += 1;
     if (status === "negative") negativeStockCount += 1;
+
     return {
       id: p.id,
       sku: p.sku,
       brand: p.brand.name,
       name: p.name,
       piecesPerCarton: pcsPerCs,
-      stockQty,
-      reorderLevel,
+      netWeight: netWeightKg > 0 ? netWeightKg.toFixed(4) : null,
+      stockQty: currentStock,
+      openingQty,
+      receivedCompany: rb.receivedCompany,
+      transferOut: rb.transferOut,
+      saleQty,
+      returnIn: rb.returnIn,
+      closingQty,
+      closingCartons: Math.round(closingCartonsNum),
+      closingCartonsExact: Number(closingCartonsNum.toFixed(2)),
+      tons: tonsNum > 0 ? tonsNum.toFixed(3) : "0.00",
       cartons,
       loosePieces,
+      reorderLevel,
       netRate: netRate.toFixed(2),
       stockValue: stockValue.toFixed(2),
       status,
     };
   });
+
   return {
+    date: pakistanDateString(rangeTo),
+    from: pakistanDateString(rangeFrom),
+    to: pakistanDateString(rangeTo),
     summary: {
       skuCount: items.length,
-      totalPieces,
+      totalOpening,
+      totalReceived,
+      totalTransfer,
+      totalSale,
+      totalClosing,
+      totalPieces: totalClosing,
+      totalCartons: Math.round(totalCartonsExact),
+      totalTons: totalTonsExact.toFixed(2),
       totalValue: totalValue.toFixed(2),
       lowStockCount,
       outOfStockCount,
       negativeStockCount,
     },
     items,
-    movements: movements.map((m) => ({
+    movements: recentMovements.map((m) => ({
       id: m.id,
       productId: m.productId,
       sku: m.product.sku,
@@ -2789,39 +2925,196 @@ async function buildInventoryOverview() {
   };
 }
 
-app.get("/api/inventory", requireAuth, asyncRoute(async (_req, res) => {
-  res.json(await buildInventoryOverview());
+function parseInventoryRange(req) {
+  const dateStr = req.query.date ? String(req.query.date) : null;
+  const fromStr = req.query.from ? String(req.query.from) : (dateStr || pakistanDateString());
+  const toStr = req.query.to ? String(req.query.to) : (dateStr || pakistanDateString());
+  return { from: parseDate(fromStr, "start date"), to: parseDate(toStr, "end date", true) };
+}
+
+app.get("/api/inventory", requireAuth, asyncRoute(async (req, res) => {
+  res.json(await buildInventoryOverview(parseInventoryRange(req)));
 }));
 
-app.get("/api/inventory/export.csv", requireAuth, asyncRoute(async (_req, res) => {
-  const overview = await buildInventoryOverview();
-  const headers = ["SKU", "Brand", "Product", "Pcs/CS", "Cartons", "Loose PC", "Total PC", "Reorder Level", "Net PC", "Stock Value", "Status"];
-  const rows = overview.items.map((r) => [r.sku, r.brand, r.name, r.piecesPerCarton, r.cartons, r.loosePieces, r.stockQty, r.reorderLevel, r.netRate, r.stockValue, r.status]);
-  const totals = ["Total", "", `${overview.summary.skuCount} SKUs`, "", "", "", overview.summary.totalPieces, "", "", overview.summary.totalValue, ""];
+app.post("/api/inventory/sync-excel-stock", requireAuth, requireRole("owner", "admin"), asyncRoute(async (req, res) => {
+  const openAt = new Date(`${EXCEL_STOCK_SHEET_META.date}T08:00:00.000+05:00`);
+  const saleAt = new Date(`${EXCEL_STOCK_SHEET_META.date}T18:00:00.000+05:00`);
+  const result = await prisma.$transaction(async (tx) => {
+    await tx.stockMovement.deleteMany({ where: { referenceType: "excel_seed_20261227" } });
+    const brandMap = new Map();
+    let createdProducts = 0;
+    let updatedProducts = 0;
+    for (const row of EXCEL_STOCK_SHEET) {
+      if (!brandMap.has(row.brand)) {
+        const b = await tx.brand.upsert({ where: { name: row.brand }, create: { name: row.brand }, update: {} });
+        brandMap.set(row.brand, b);
+      }
+      const brand = brandMap.get(row.brand);
+      const existing = await tx.product.findUnique({
+        where: { sku: row.sku },
+        include: { rates: { orderBy: { effectiveAt: "desc" }, take: 1 } },
+      });
+      let product;
+      let unitCost = new Prisma.Decimal(row.fallbackRate || "0");
+      if (existing) {
+        product = await tx.product.update({
+          where: { id: existing.id },
+          data: {
+            piecesPerCarton: row.piecesPerCarton,
+            netWeight: new Prisma.Decimal(row.netWeight),
+            stockQty: row.closingQty,
+            active: true,
+          },
+        });
+        if (existing.rates?.[0]?.pieceRate) unitCost = new Prisma.Decimal(existing.rates[0].pieceRate);
+        updatedProducts += 1;
+      } else {
+        product = await tx.product.create({
+          data: {
+            brandId: brand.id,
+            sku: row.sku,
+            name: row.description,
+            unit: "piece",
+            piecesPerCarton: row.piecesPerCarton,
+            netWeight: new Prisma.Decimal(row.netWeight),
+            stockQty: row.closingQty,
+            active: true,
+          },
+        });
+        const cartonRate = new Prisma.Decimal(row.fallbackRate || "0").mul(row.piecesPerCarton).toDecimalPlaces(2);
+        await tx.productRate.create({
+          data: {
+            productId: product.id,
+            effectiveAt: openAt,
+            pieceRate: unitCost,
+            cartonRate,
+          },
+        });
+        createdProducts += 1;
+      }
+      if (row.openingQty > 0) {
+        await tx.stockMovement.create({
+          data: {
+            productId: product.id,
+            type: "opening",
+            quantityDelta: row.openingQty,
+            balanceAfter: row.openingQty,
+            unitCost,
+            referenceType: "excel_seed_20261227",
+            note: `Opening stock (${EXCEL_STOCK_SHEET_META.date} Excel)`,
+            createdById: req.session.user.id,
+            occurredAt: openAt,
+          },
+        });
+      }
+      if (row.saleQty > 0) {
+        await tx.stockMovement.create({
+          data: {
+            productId: product.id,
+            type: "sale",
+            quantityDelta: -row.saleQty,
+            balanceAfter: row.closingQty,
+            unitCost,
+            referenceType: "excel_seed_20261227",
+            note: `Daily sale (${EXCEL_STOCK_SHEET_META.date} Excel)`,
+            createdById: req.session.user.id,
+            occurredAt: saleAt,
+          },
+        });
+      }
+    }
+    const summary = {
+      date: EXCEL_STOCK_SHEET_META.date,
+      syncedCount: EXCEL_STOCK_SHEET.length,
+      createdProducts,
+      updatedProducts,
+      totalOpening: EXCEL_STOCK_SHEET_META.totalOpening,
+      totalSale: EXCEL_STOCK_SHEET_META.totalSale,
+      totalClosing: EXCEL_STOCK_SHEET_META.totalClosing,
+      totalCartons: EXCEL_STOCK_SHEET_META.totalCartons,
+      totalTons: EXCEL_STOCK_SHEET_META.totalTons,
+    };
+    await audit(tx, req.session.user.id, "inventory.excel_synced", "inventory", null, summary);
+    return summary;
+  }, { timeout: 30_000 });
+  res.json(result);
+}));
+
+app.post("/api/inventory/transfer-out", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
+  const input = z.object({
+    destination: z.string().trim().min(1).max(120).optional().default("Pensara"),
+    occurredAt: z.string().optional(),
+    note: z.string().trim().max(300).optional(),
+    items: z.array(z.object({
+      productId: z.string().min(1),
+      cartons: z.number().int().min(0).max(100_000).optional().default(0),
+      pieces: z.number().int().min(0).max(1_000_000).optional().default(0),
+    })).min(1).max(200),
+  }).parse(req.body || {});
+  const occurredAt = input.occurredAt ? parseDate(input.occurredAt, "transfer date") : new Date();
+  const refNote = [`Transfer to ${input.destination}`, input.note || ""].filter(Boolean).join(" · ");
+  const result = await prisma.$transaction(async (tx) => {
+    let linesRecorded = 0;
+    let totalTransferred = 0;
+    for (const line of input.items) {
+      const product = await tx.product.findUnique({
+        where: { id: line.productId },
+        include: { rates: { where: { effectiveAt: { lte: new Date() } }, orderBy: { effectiveAt: "desc" }, take: 1 } },
+      });
+      if (!product) throw httpError(400, "Selected product was not found");
+      const qtyOut = line.cartons * Number(product.piecesPerCarton || 1) + line.pieces;
+      if (qtyOut <= 0) continue;
+      await recordStockMovement(tx, {
+        productId: product.id,
+        type: "transfer_out",
+        quantityDelta: -qtyOut,
+        unitCost: product.rates?.[0]?.pieceRate || 0,
+        referenceType: "transfer_out",
+        referenceId: input.destination,
+        note: refNote,
+        createdById: req.session.user.id,
+        occurredAt,
+      });
+      linesRecorded += 1;
+      totalTransferred += qtyOut;
+    }
+    if (!linesRecorded) throw httpError(400, "Enter at least one product with quantity > 0");
+    await audit(tx, req.session.user.id, "inventory.transfer_out", "inventory", null, { destination: input.destination, linesRecorded, totalTransferred });
+    return { linesRecorded, totalTransferred, destination: input.destination };
+  }, { timeout: 30_000 });
+  res.status(201).json(result);
+}));
+
+app.get("/api/inventory/export.csv", requireAuth, asyncRoute(async (req, res) => {
+  const overview = await buildInventoryOverview(parseInventoryRange(req));
+  const headers = ["SKU", "Description", "Brand", "Opening In Pieces", "Received Stock Company", "Transfer Out", "Sale In Pieces", "Closing In Pieces", "Closing In Carton", "Tons", "Net PC", "Stock Value"];
+  const rows = overview.items.map((r) => [r.sku, r.name, r.brand, r.openingQty, r.receivedCompany, r.transferOut, r.saleQty, r.closingQty, r.closingCartons, r.tons, r.netRate, r.stockValue]);
+  const s = overview.summary;
+  const totals = ["Total", `${s.skuCount} SKUs`, "", s.totalOpening, s.totalReceived, s.totalTransfer, s.totalSale, s.totalClosing, s.totalCartons, s.totalTons, "", s.totalValue];
   const lines = [headers, ...rows, totals];
-  res.type("text/csv").setHeader("Content-Disposition", `attachment; filename=scanbill-inventory-${pakistanDateString()}.csv`).send(lines.map((row) => row.map(csvCell).join(",")).join("\r\n"));
+  res.type("text/csv").setHeader("Content-Disposition", `attachment; filename=scanbill-stock-sheet-${overview.date}.csv`).send(lines.map((row) => row.map(csvCell).join(",")).join("\r\n"));
 }));
 
-app.get("/api/inventory/export.pdf", requireAuth, asyncRoute(async (_req, res) => {
-  const overview = await buildInventoryOverview();
+app.get("/api/inventory/export.pdf", requireAuth, asyncRoute(async (req, res) => {
+  const overview = await buildInventoryOverview(parseInventoryRange(req));
   res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `inline; filename=scanbill-inventory-${pakistanDateString()}.pdf`);
+  res.setHeader("Content-Disposition", `inline; filename=scanbill-stock-sheet-${overview.date}.pdf`);
   const doc = new PDFDocument({ size: "A4", margin: 36, layout: "landscape" });
   doc.pipe(res);
   const left = 36;
   const pageWidth = doc.page.width - 72;
-  const dateLabel = pakistanDateString();
-  drawScanBillHeader(doc, { badge: "INVENTORY REPORT", subtitle: `Stock Valuation · ${dateLabel}`, pageWidth });
-  const headers = ["SKU", "Brand", "Product", "CS / PC", "Total PC", "Reorder", "Net PC", "Stock Value", "Status"];
-  const colW = [72, 74, 215, 74, 62, 58, 66, 86, 63];
+  const dateLabel = overview.from === overview.to ? overview.date : `${overview.from} to ${overview.to}`;
+  drawScanBillHeader(doc, { badge: "STOCK SHEET", subtitle: `Warehouse Stock Report · ${dateLabel}`, pageWidth });
+  const headers = ["SKU", "SKU Description", "Opening", "Received", "Transfer", "Sale", "Closing PC", "Closing CS", "Tons", "Value"];
+  const colW = [66, 206, 60, 60, 58, 56, 66, 62, 52, 84];
   const drawRow = (cells, y, { header = false, total = false } = {}) => {
     if (header) doc.save().rect(left, y, pageWidth, 20).fill("#eef6f2").restore();
     if (total) doc.save().rect(left, y, pageWidth, 20).fill("#f4faf7").restore();
-    doc.font(header || total ? "Helvetica-Bold" : "Helvetica").fontSize(header ? 7.8 : 7.6).fillColor(header ? "#35524c" : "#132a27");
+    doc.font(header || total ? "Helvetica-Bold" : "Helvetica").fontSize(header ? 7.6 : 7.5).fillColor(header ? "#35524c" : "#132a27");
     let x = left;
     cells.forEach((cell, i) => {
-      const isRight = i >= 3 && i <= 7;
-      doc.text(String(cell ?? "").slice(0, i === 2 ? 40 : 18), x + 4, y + 6, { width: colW[i] - 8, align: isRight ? "right" : "left", lineBreak: false });
+      const isRight = i >= 2;
+      doc.text(String(cell ?? "").slice(0, i === 1 ? 38 : 16), x + 3, y + 6, { width: colW[i] - 6, align: isRight ? "right" : "left", lineBreak: false });
       x += colW[i];
     });
     if (!header && !total) {
@@ -2834,21 +3127,21 @@ app.get("/api/inventory/export.pdf", requireAuth, asyncRoute(async (_req, res) =
   for (const r of overview.items) {
     if (y > 535) {
       doc.addPage();
-      drawScanBillHeader(doc, { badge: "INVENTORY REPORT", subtitle: `Stock Valuation · ${dateLabel} (continued)`, pageWidth });
+      drawScanBillHeader(doc, { badge: "STOCK SHEET", subtitle: `Warehouse Stock Report · ${dateLabel} (continued)`, pageWidth });
       y = doc.y;
       drawRow(headers, y, { header: true });
       y += 22;
     }
-    const statusText = r.status === "in_stock" ? "In stock" : r.status === "low" ? "Low" : r.status === "negative" ? "Negative" : "Out";
-    drawRow([r.sku, r.brand, r.name, `${r.cartons}CS ${r.loosePieces}PC`, r.stockQty, r.reorderLevel, r.netRate, r.stockValue, statusText], y);
+    drawRow([r.sku, r.name, r.openingQty, r.receivedCompany || 0, r.transferOut || 0, r.saleQty || 0, r.closingQty, r.closingCartons, r.tons, r.stockValue], y);
     y += 18;
   }
   if (y > 535) {
     doc.addPage();
-    drawScanBillHeader(doc, { badge: "INVENTORY REPORT", subtitle: `Stock Valuation · ${dateLabel} (totals)`, pageWidth });
+    drawScanBillHeader(doc, { badge: "STOCK SHEET", subtitle: `Warehouse Stock Report · ${dateLabel} (totals)`, pageWidth });
     y = doc.y;
   }
-  drawRow(["Total", "", `${overview.summary.skuCount} SKUs`, "", overview.summary.totalPieces, "", "", overview.summary.totalValue, ""], y + 2, { total: true });
+  const s = overview.summary;
+  drawRow(["Total", `${s.skuCount} SKUs`, s.totalOpening, s.totalReceived, s.totalTransfer, s.totalSale, s.totalClosing, s.totalCartons, s.totalTons, s.totalValue], y + 2, { total: true });
   doc.end();
 }));
 
@@ -2971,11 +3264,13 @@ app.post("/api/inventory/opening-bulk", requireAuth, requireRole("owner", "admin
 app.post("/api/inventory/adjust", requireAuth, requireRole("owner", "admin", "cashier"), asyncRoute(async (req, res) => {
   const input = z.object({
     productId: z.string().min(1),
-    mode: z.enum(["set", "add", "remove", "damage"]).default("set"),
+    mode: z.enum(["set", "add", "remove", "transfer", "damage"]).default("set"),
     quantity: z.number().int().min(0).max(10_000_000).optional(),
     reorderLevel: z.number().int().min(0).max(1_000_000).optional(),
+    occurredAt: z.string().optional(),
     note: z.string().trim().max(300).optional(),
   }).parse(req.body || {});
+  const occurredAt = input.occurredAt ? parseDate(input.occurredAt, "adjustment date") : new Date();
   const result = await prisma.$transaction(async (tx) => {
     const product = await tx.product.findUnique({
       where: { id: input.productId },
@@ -2991,6 +3286,7 @@ app.post("/api/inventory/adjust", requireAuth, requireRole("owner", "admin", "ca
       if (input.mode === "set") delta = input.quantity - product.stockQty;
       else if (input.mode === "add") { delta = input.quantity; moveType = "stock_in"; }
       else if (input.mode === "remove") delta = -input.quantity;
+      else if (input.mode === "transfer") { delta = -input.quantity; moveType = "transfer_out"; }
       else if (input.mode === "damage") { delta = -input.quantity; moveType = "damage"; }
     }
     if (delta !== 0) {
@@ -2999,9 +3295,10 @@ app.post("/api/inventory/adjust", requireAuth, requireRole("owner", "admin", "ca
         type: moveType,
         quantityDelta: delta,
         unitCost: product.rates?.[0]?.pieceRate || 0,
-        referenceType: "manual_adjust",
-        note: input.note || (moveType === "damage" ? "Damaged / expired write-off" : "Manual stock adjustment"),
+        referenceType: moveType === "transfer_out" ? "transfer_out" : "manual_adjust",
+        note: input.note || (moveType === "damage" ? "Damaged / expired write-off" : moveType === "transfer_out" ? "Transfer out" : "Manual stock edit"),
         createdById: req.session.user.id,
+        occurredAt,
       });
     }
     const updated = await tx.product.findUnique({ where: { id: product.id }, select: { id: true, name: true, sku: true, stockQty: true, reorderLevel: true } });
